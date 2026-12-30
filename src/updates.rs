@@ -45,6 +45,8 @@ pub fn winget_tabelle(t: &str) -> Vec<Upd> {
     v.dedup();
     v
 }
+/// Vom Nutzer ausgeblendet? winget kürzt lange Kennungen mit „…“, dann zählt der Name.
+pub fn versteckt(u: &Upd, aus: &[(String, String)]) -> bool { aus.iter().any(|(id, n)| if u.id.contains('…') || id.contains('…') { *n == u.name } else { *id == u.id }) }
 pub fn updates_laden() -> Erg<Vec<Upd>> {
     let o = still(winget_exe()).args(["upgrade", "--accept-source-agreements", "--disable-interactivity"]).output()
         .map_err(|_| "winget fehlt. Es gehört zum „App-Installer“ aus dem Microsoft Store.".to_string())?;
@@ -148,6 +150,7 @@ pub struct SeiteUpdates {
     tab: usize,
     pub upd: Laden<Vec<Upd>>,
     wahl: HashSet<String>,
+    alle_zeigen: bool,
     trb: Laden<Vec<Treiber>>,
     trb_wahl: HashSet<String>,
     pub ger: Laden<Vec<Geraet>>,
@@ -164,7 +167,9 @@ impl SeiteUpdates {
             0 => {
                 self.upd.pruef();
                 if self.upd.nie() || (self.lief && !laeuft) { self.lief = false; self.wahl.clear(); self.upd.start(|_| updates_laden()); }
-                let v = self.upd.da.clone().unwrap_or_default();
+                let (weg, v): (Vec<Upd>, Vec<Upd>) = self.upd.da.clone().unwrap_or_default().into_iter().partition(|u| versteckt(u, &g.opt.ausgeblendet));
+                self.wahl.retain(|w| v.iter().any(|u| &u.id == w));
+                let mut neu = None;
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.upd.laeuft(), Button::new("Neu suchen")).clicked() { self.upd.start(|_| updates_laden()); }
                     if self.upd.laeuft() { ui.spinner(); ui.label(if v.is_empty() { "winget sucht …".to_string() } else { format!("{} vom letzten Mal, winget sucht neu …", v.len()) }); } else { leise(ui, if self.upd.fehler.is_some() { String::new() } else if v.is_empty() { "Keine Updates gefunden.".to_string() } else { format!("{} Updates verfügbar", v.len()) }); }
@@ -181,8 +186,23 @@ impl SeiteUpdates {
                     });
                 });
                 if let Some(f) = &self.upd.fehler { hinweis(ui, SCHLECHT, f); }
-                egui_tabelle(ui, "upd", &[Column::exact(34.0), Column::remainder().at_least(220.0).clip(true), Column::initial(250.0).clip(true), Column::initial(120.0).clip(true), Column::initial(120.0).clip(true)])
-                    .header(26.0, |mut h| for t in ["", "Programm", "Kennung", "Installiert", "Neu"] { h.col(|ui| { ui.label(fett(t, 13.0)); }); })
+                if !g.opt.ausgeblendet.is_empty() {
+                    if ui.horizontal(|ui| ui.add(Button::new(format!("{} ausgeblendet {}", g.opt.ausgeblendet.len(), if self.alle_zeigen { "(zuklappen)" } else { "(ansehen)" })).frame(false)).clicked()).inner { self.alle_zeigen = !self.alle_zeigen; }
+                    if self.alle_zeigen {
+                        karte(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ScrollArea::vertical().max_height(150.0).show(ui, |ui| for (id, n) in &g.opt.ausgeblendet {
+                                ui.horizontal(|ui| {
+                                    if ui.button("Wieder anzeigen").clicked() { neu = Some((id.clone(), n.clone(), false)); }
+                                    ui.label(n);
+                                    if let Some(u) = weg.iter().find(|u| &u.id == id) { leise(ui, format!("{} auf {}", u.alt, u.neu)); }
+                                });
+                            });
+                        });
+                    }
+                }
+                egui_tabelle(ui, "upd", &[Column::exact(34.0), Column::remainder().at_least(220.0).clip(true), Column::initial(250.0).clip(true), Column::initial(120.0).clip(true), Column::initial(120.0).clip(true), Column::exact(110.0)])
+                    .header(26.0, |mut h| for t in ["", "Programm", "Kennung", "Installiert", "Neu", ""] { h.col(|ui| { ui.label(fett(t, 13.0)); }); })
                     .body(|b| b.rows(30.0, v.len(), |mut r| {
                         let u = &v[r.index()];
                         r.col(|ui| haken(ui, &mut self.wahl, &u.id, !u.id.contains('…')));
@@ -190,7 +210,13 @@ impl SeiteUpdates {
                         r.col(|ui| { let c = schwach(ui); ui.add(Label::new(RichText::new(&u.id).color(c)).truncate()); });
                         r.col(|ui| { ui.label(&u.alt); });
                         r.col(|ui| { ui.label(fett(&u.neu, 14.0).color(GUT)); });
+                        r.col(|ui| if ui.button("Ausblenden").on_hover_text("Dieses Programm bei der Update-Suche nicht mehr anzeigen").clicked() { neu = Some((u.id.clone(), u.name.clone(), true)); });
                     }));
+                if let Some((id, n, aus)) = neu {
+                    g.opt.ausgeblendet.retain(|x| x.0 != id);
+                    if aus { g.opt.ausgeblendet.push((id, n)); g.opt.ausgeblendet.sort_by_key(|x| x.1.to_lowercase()); }
+                    g.opt.speichern();
+                }
             }
             1 => {
                 self.trb.pruef();

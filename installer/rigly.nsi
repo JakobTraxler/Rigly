@@ -77,8 +77,16 @@ Section
   SetOutPath "$INSTDIR"
   File "..\dist\Rigly.exe"
   WriteUninstaller "$INSTDIR\Deinstallieren.exe"
-  CreateShortcut "$SMPROGRAMS\Rigly.lnk" "$INSTDIR\Rigly.exe"
-  CreateShortcut "$DESKTOP\Rigly.lnk" "$INSTDIR\Rigly.exe"
+  ; „Ohne Nachfrage starten“ bleibt über Updates hinweg eingeschaltet
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /query /tn "Rigly ohne Nachfrage"'
+  Pop $4
+  ${If} $4 == 0
+    CreateShortcut "$SMPROGRAMS\Rigly.lnk" "$WINDIR\System32\schtasks.exe" '/run /tn "Rigly ohne Nachfrage"' "$INSTDIR\Rigly.exe" 0 SW_SHOWMINIMIZED
+    CreateShortcut "$DESKTOP\Rigly.lnk" "$WINDIR\System32\schtasks.exe" '/run /tn "Rigly ohne Nachfrage"' "$INSTDIR\Rigly.exe" 0 SW_SHOWMINIMIZED
+  ${Else}
+    CreateShortcut "$SMPROGRAMS\Rigly.lnk" "$INSTDIR\Rigly.exe"
+    CreateShortcut "$DESKTOP\Rigly.lnk" "$INSTDIR\Rigly.exe"
+  ${EndIf}
   WriteRegStr HKLM "${U}" "DisplayName" "Rigly"
   WriteRegStr HKLM "${U}" "DisplayVersion" "${V}"
   WriteRegStr HKLM "${U}" "Publisher" "Jakob Traxler"
@@ -113,5 +121,7 @@ Section Uninstall
   Delete "$INSTDIR\Rigly.exe"
   Delete "$INSTDIR\Deinstallieren.exe"
   RMDir "$INSTDIR"
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /delete /tn "Rigly ohne Nachfrage" /f'
+  Pop $4
   DeleteRegKey HKLM "${U}"
 SectionEnd

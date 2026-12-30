@@ -4,6 +4,18 @@ use crate::programme::*;
 use crate::util::*;
 use crate::*;
 pub fn daten() -> Daten {
+    let mut d = daten_roh();
+    d.prozesse[1].gpu_nv = 18.0; d.prozesse[4].gpu_nv = 9.0;
+    for p in &mut d.prozesse { p.watt = Some(p.cpu * 0.62 + p.gpu_nv * 0.3); }
+    d.strom = crate::strom::Strom { programme: Some(d.prozesse.iter().filter_map(|p| p.watt).sum()), rest: Some(17.0) };
+    if std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) {
+        d.bilanz = crate::leistung::Bilanz { netz: false, laden: 0.0, entladen: 40.0, verbrauch: Some(40.0), genau: true, eingang: None, gelernt: true };
+        if let Some(a) = &mut d.akku { a.netz = false; a.watt = Some(-40.0); }
+        d.usb = vec![("h".into(), "Handy".into(), crate::strom::UsbWatt::Watt(7.0))];
+    }
+    d
+}
+fn daten_roh() -> Daten {
     let w = |n: usize, a: f32, b: f32, s: f32| -> std::collections::VecDeque<f32> { (0..n).map(|i| { let x = i as f32; a + b * ((x * 0.13 + s).sin() * 0.6 + (x * 0.41 + s * 2.0).sin() * 0.3 + (x * 1.7 + s).sin() * 0.12) }).collect() };
     let p = |pid, name: &str, titel: &str, cpu, mb: u64, io, gpu, h| Proz { pid, eltern: 4, start: 1, name: name.into(), titel: titel.into(), cpu, ram: mb << 20, lesen: io, gpu, haengt: h, exe: Some(r"C:\x.exe".into()), ..Default::default() };
     Daten {
@@ -51,6 +63,11 @@ pub fn mehr(a: &mut App) {
     if let Some(v) = &mut a.pr.liste.da { for (i, p) in v.iter_mut().enumerate() { p.icon = format!("demo{}", i % 4); } }
     if std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { a.ub.bearbeiten = true; }
     a.te.demo();
+    a.pr.wahl = ["Revo Uninstaller", "Spotify", "Audacity"].iter().map(|x| x.to_string()).collect();
+    a.g.opt.ausgeblendet = vec![("Discord.Discord".into(), "Discord".into())];
+    let w = |a: &str, w: &str, g: &str| crate::strom::Wach { art: a.into(), wer: w.into(), grund: g.into() };
+    let gp = |n: &str, mb, last| crate::strom::GpuProz { name: n.into(), exe: format!(r"C:\Programme\{n}"), mb, last };
+    a.wi.fress.da = Some(crate::strom::Fresser { karte: Some(true), sperren: vec![w("Bildschirm bleibt an", "chrome.exe", "Video Wake Lock")], gpu: vec![gp("chrome.exe", 412.0, 18.0), gp("Chiply.exe", 260.0, 9.0), gp("Discord.exe", 96.0, 0.0)] });
 }
 #[derive(Default)]
 pub struct Foto { n: usize, warte: usize, fertig: bool, bild: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<ColorImage>>>> }
@@ -72,6 +89,7 @@ pub fn foto(a: &mut App, ctx: &Context) {
     }
     let (s, d) = (a.foto.n / 2, a.foto.n % 2);
     a.seite = alle[s].0;
+    if let Ok(t) = std::env::var("RIGLY_GL") { if let Ok(n) = t.parse::<u8>() { a.te.demo_tab(n); } }
     thema(ctx, 1 + d as u8);
     a.foto.warte += 1;
     if a.foto.warte == 6 { let z = a.foto.bild.clone(); ctx.request_screenshot(move |b| *sperre(&z) = Some(b)); }

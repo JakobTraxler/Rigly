@@ -2,6 +2,7 @@
 mod aufraeumen;
 #[cfg(feature = "demo")]
 mod demo;
+mod gpu;
 mod hw;
 mod icons;
 mod leistung;
@@ -9,6 +10,8 @@ mod live;
 mod programme;
 mod reg;
 mod s_live;
+mod start;
+mod strom;
 mod selbst;
 mod tests_hw;
 mod uebersicht;
@@ -48,10 +51,13 @@ pub struct Optionen {
     pub temp_limit: f32,
     pub updates: bool,
     pub kacheln: Vec<uebersicht::Kachel>,
+    pub limit_gpu: f32,
+    /// Programme, die bei der Update-Suche ausgeblendet sind (Kennung, Name)
+    pub ausgeblendet: Vec<(String, String)>,
 }
 impl Default for Optionen {
     fn default() -> Self {
-        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard() }
+        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard(), limit_gpu: 87.0, ausgeblendet: vec![] }
     }
 }
 impl Optionen {
@@ -110,6 +116,8 @@ struct App {
     neu: Laden<selbst::Ergebnis>,
     neu_spaeter: bool,
     neu_von_hand: bool,
+    ohne: Option<Job<()>>,
+    ohne_an: bool,
     bilder: u32,
     #[cfg(feature = "demo")]
     foto: demo::Foto,
@@ -124,7 +132,7 @@ impl App {
             seite: Uebersicht,
             g: Gemeinsam { live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, zeit: 0.0, lief: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
             ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(),
-            neu: Default::default(), neu_spaeter: false, neu_von_hand: false, bilder: 0,
+            neu: Default::default(), neu_spaeter: false, neu_von_hand: false, ohne: None, ohne_an: start::an(), bilder: 0,
             #[cfg(feature = "demo")]
             foto: Default::default(),
         };
@@ -199,9 +207,27 @@ impl App {
             neu |= ui.checkbox(&mut self.g.opt.wiederherstellung, "Vor dem Deinstallieren einen Wiederherstellungspunkt anlegen").changed();
             leise(ui, "Dauert jeweils etwa eine Minute. Registry-Einträge werden unabhängig davon immer gesichert, Dateien landen im Papierkorb.");
             ui.horizontal(|ui| {
-                ui.label("Stresstest abbrechen ab");
+                ui.label("Dauerlast abbrechen: Prozessor ab");
                 neu |= ui.add(Slider::new(&mut self.g.opt.temp_limit, 70.0..=105.0).step_by(1.0).suffix(" °C")).changed();
+                ui.add_space(12.0);
+                ui.label("Grafikkarte ab");
+                neu |= ui.add(Slider::new(&mut self.g.opt.limit_gpu, 70.0..=95.0).step_by(1.0).suffix(" °C")).changed();
             });
+        });
+        if let Some(r) = self.ohne.as_ref().and_then(|j| j.fertig()) {
+            self.ohne = None;
+            self.ohne_an = start::an();
+            match r { Ok(_) => self.g.sag(if self.ohne_an { "Fertig. Rigly startet ab jetzt über Startmenü und Desktop ohne Nachfrage." } else { "Rigly fragt beim Start wieder nach." }, true), Err(e) => self.g.sag(e, false) }
+        }
+        karte(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(fett("Starten", 16.0));
+            ui.horizontal(|ui| {
+                let mut an = self.ohne_an;
+                if ui.add_enabled(self.ohne.is_none(), Checkbox::new(&mut an, "Ohne Nachfrage von Windows starten")).changed() { self.ohne = Some(Job::start(move |_| start::setzen(an))); }
+                if self.ohne.is_some() { ui.spinner(); }
+            });
+            leise(ui, "Rigly legt dafür eine Windows-Aufgabe an, die nur Rigly mit Administratorrechten startet. Das gilt für die Symbole auf dem Desktop und im Startmenü. Die Nachfrage bei anderen Programmen bleibt. Ein an die Taskleiste geheftetes Rigly danach bitte neu aus dem Startmenü anheften.");
         });
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -251,7 +277,7 @@ impl App {
         v!(self.wi.pkt, |_| windows_seite::punkte());
         let _ = n;
         self.pr.nachmessen();
-        self.g.zahl_updates = if self.up.upd.frisch { self.up.upd.da.as_ref().map(|v| v.len()) } else { None };
+        self.g.zahl_updates = if self.up.upd.frisch { self.up.upd.da.as_ref().map(|v| v.iter().filter(|u| !updates::versteckt(u, &self.g.opt.ausgeblendet)).count()) } else { None };
     }
     fn update_leiste(&mut self, ui: &mut Ui) {
         if self.neu.pruef() {
@@ -407,6 +433,10 @@ fn rollen(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
 }
 
 fn main() {
+    // für Prüfung und Fehlersuche: --ohne-nachfrage=an | aus
+    if let Some(a) = std::env::args().find_map(|a| a.strip_prefix("--ohne-nachfrage=").map(|x| x == "an")) {
+        std::process::exit(match start::setzen(a) { Ok(_) => 0, Err(e) => { log(&format!("Start ohne Nachfrage: {e}")); 1 } });
+    }
     let vorher = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         log(&format!("ABSTURZ: {i}"));
@@ -421,7 +451,7 @@ fn main() {
     let gl = merker.exists() || std::env::args().any(|a| a == "--opengl") || cfg!(feature = "demo");
     let icon = egui::IconData { rgba: include_bytes!("../assets/logo128.rgba").to_vec(), width: 128, height: 128 };
     let mut o = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_title("Rigly").with_inner_size([1240.0, 800.0]).with_min_inner_size([980.0, 620.0]).with_icon(icon),
+        viewport: ViewportBuilder::default().with_title("Rigly").with_inner_size([1240.0, if cfg!(feature = "demo") && std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { 1400.0 } else { 800.0 }]).with_min_inner_size([980.0, 620.0]).with_icon(icon),
         renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         centered: true,
         ..Default::default()

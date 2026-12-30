@@ -1,5 +1,19 @@
 # Versionen
 
+## 0.3.0
+
+- Neues Icon
+- Taskmanager zeigt, wie viel Watt jedes Programm etwa braucht
+- Steckst du im Akkubetrieb ein Handy an, zeigt Rigly, wie viel es zieht
+- Akkufresser: Welche Programme halten die NVIDIA-Karte wach, wer verhindert den Standby? Programme lassen sich auf die sparsame Grafik umstellen
+- Rigly weckt die NVIDIA-Karte im Akkubetrieb nicht mehr selbst auf
+- Mehrere Programme auf einmal deinstallieren, mit einem Wiederherstellungspunkt und gemeinsamer Restesuche
+- Der Wiederherstellungspunkt lässt sich beim Anlegen überspringen, ohne die Deinstallation abzubrechen
+- Dauerlast auch für die Grafikkarte, einzeln oder zusammen mit dem Prozessor, mit eigener Temperaturgrenze
+- Test für den Grafikspeicher
+- Einzelne Programme bei der Update-Suche ausblenden
+- Auf Wunsch startet Rigly ohne die Nachfrage von Windows (Einstellungen, „Starten“)
+
 ## 0.2.0
 
 - Akku & Energie zeigt, mit wie viel Watt der Akku lädt, wie viel der Laptop braucht und wie viel vom Netzteil hereinkommt. Für den Verbrauch am Netzteil lernt Rigly im Akkubetrieb mit

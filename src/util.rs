@@ -27,11 +27,16 @@ pub struct Fortschritt {
     pub text: Arc<Mutex<String>>,
     pub anteil: Arc<Mutex<Option<f32>>>,
     pub stopp: Arc<AtomicBool>,
+    /// zweiter Knopf neben „Abbrechen“, der nur den laufenden Schritt überspringt
+    pub knopf: Arc<Mutex<Option<(String, bool)>>>,
 }
 impl Fortschritt {
     pub fn neu() -> Self {
-        Self { text: Default::default(), anteil: Default::default(), stopp: Default::default() }
+        Self { text: Default::default(), anteil: Default::default(), stopp: Default::default(), knopf: Default::default() }
     }
+    /// Knopf anbieten (Some) oder wegnehmen (None)
+    pub fn biete(&self, t: Option<&str>) { *sperre(&self.knopf) = t.map(|t| (t.to_string(), false)); }
+    pub fn weiter(&self) -> bool { sperre(&self.knopf).as_ref().is_some_and(|k| k.1) }
     pub fn sag(&self, t: impl Into<String>) {
         *sperre(&self.text) = t.into();
     }
@@ -254,6 +259,20 @@ pub fn powershell(skript: &str) -> Erg<String> {
         return Err(if f.contains("CLIXML") { "PowerShell meldet einen Fehler.".into() } else { f.trim().chars().take(300).collect() });
     }
     Ok(aus)
+}
+/// Wie `powershell`, lässt sich aber jederzeit abbrechen. None = abgebrochen.
+pub fn powershell_bis(skript: &str, halt: impl Fn() -> bool) -> Erg<Option<String>> {
+    let (p, a) = ps_befehl(&format!("$ErrorActionPreference='Stop';try{{{skript}}}catch{{Write-Output ('Fehler: '+$_.Exception.Message);exit 1}}"));
+    let mut k = still(p).args(a).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("PowerShell startet nicht: {e}"))?;
+    let mut aus = k.stdout.take().unwrap();
+    let t = std::thread::spawn(move || { let mut b = vec![]; let _ = aus.read_to_end(&mut b); b });
+    let st = loop {
+        if let Some(s) = k.try_wait().map_err(txt)? { break s; }
+        if halt() { let _ = k.kill(); let _ = k.wait(); return Ok(None); }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let a = entziffern(&t.join().unwrap_or_default()).trim().to_string();
+    if st.success() { Ok(Some(a)) } else { Err(a) }
 }
 /// Skript, das genau ein JSON ausgibt; einzelne Objekte werden zur Liste.
 pub fn ps_json<T: serde::de::DeserializeOwned>(skript: &str) -> Erg<Vec<T>> {

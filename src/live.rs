@@ -21,6 +21,10 @@ pub struct Proz {
     pub lesen: u64,
     pub schreiben: u64,
     pub gpu: f32,
+    /// Last nur auf der NVIDIA-Karte
+    pub gpu_nv: f32,
+    /// geschätzter Verbrauch
+    pub watt: Option<f32>,
     pub haengt: bool,
 }
 #[derive(Clone, Default)]
@@ -127,6 +131,8 @@ pub struct Daten {
     pub gpus: Vec<Gpu>,
     pub akku: Option<Akku>,
     pub bilanz: Bilanz,
+    pub strom: crate::strom::Strom,
+    pub usb: Vec<(String, String, crate::strom::UsbWatt)>,
     pub ssds: Vec<Ssd>,
     pub prozesse: Vec<Proz>,
     pub sensoren: Vec<Sensor>,
@@ -173,6 +179,10 @@ impl Live {
         let cpu_name = crate::reg::auf(crate::reg::Wurzel::Hklm, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0").map(|k| crate::reg::text(&k, "ProcessorNameString")).unwrap_or_default();
         let mut zaehler = crate::hw::Energiezaehler::neu();
         let mut lerner = Lerner::neu();
+        let mut verteiler = crate::strom::Verteiler::default();
+        let mut waechter = crate::strom::UsbWaechter::default();
+        let mut ruhe = VecDeque::new();
+        let nv = crate::hw::karten().into_iter().find(|k| k.nvidia).map(|k| k.schluessel).unwrap_or_default();
         let mut alt_zeit: HashMap<(u32, u64), u64> = HashMap::new();
         let mut i = 0u64;
         let mut vorher = std::time::Instant::now();
@@ -189,8 +199,8 @@ impl Live {
             let kerne = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(1) as f32;
             let last_kerne = cpu.lesen();
             let (titel, haenger) = crate::hw::fenster();
-            let (gp, gl) = last.lesen();
-            let prozesse: Vec<Proz> = sys.processes().values().map(|p| {
+            let (gp, gl, gn) = last.lesen();
+            let mut prozesse: Vec<Proz> = sys.processes().values().map(|p| {
                 let pid = p.pid().as_u32();
                 let du = p.disk_usage();
                 Proz {
@@ -205,6 +215,8 @@ impl Live {
                     lesen: (du.read_bytes as f64 / dt) as u64,
                     schreiben: (du.written_bytes as f64 / dt) as u64,
                     gpu: gp.get(&pid).copied().unwrap_or(0.0),
+                    gpu_nv: gn.get(&(pid, nv.clone())).copied().unwrap_or(0.0),
+                    watt: None,
                     haengt: haenger.contains(&pid),
                 }
             }).collect();
@@ -213,6 +225,7 @@ impl Live {
             let akku = if i % 2 == 0 { Some(crate::hw::akku()) } else { None };
             let ssds = if i % 15 == 0 { Some(crate::hw::ssds()) } else { None };
             let vol = if i % 10 == 0 { Some(volumen()) } else { None };
+            let usb = if i % 2 == 0 { Some(crate::hw::usb_geraete()) } else { None };
             let (sens, status) = helfer.stand();
             let energie = zaehler.cpu();
             {
@@ -246,7 +259,6 @@ impl Live {
                 if let Some(v) = vol {
                     d.volumen = v;
                 }
-                d.prozesse = prozesse;
                 d.netze = netze.iter().map(|(n, x)| Netz { name: n.to_string_lossy().into(), rein: x.received() as f64 / dt, raus: x.transmitted() as f64 / dt, summe_rein: x.total_received(), summe_raus: x.total_transmitted() })
                     .filter(|n| n.summe_rein + n.summe_raus > 0).collect();
                 d.netze.sort_by(|a, b| b.summe_rein.cmp(&a.summe_rein).then(a.name.cmp(&b.name)));
@@ -267,6 +279,13 @@ impl Live {
                     dazu(&mut d.v.verbrauch, b.verbrauch.unwrap_or(0.0));
                     dazu(&mut d.v.eingang, b.eingang.unwrap_or(0.0));
                 }
+                let gw = d.gpus.iter().filter(|g| g.nvidia).filter_map(|g| g.watt).reduce(|a, b| a + b);
+                d.strom = verteiler.schritt(&mut prozesse, d.cpu_watt, gw, d.bilanz.verbrauch);
+                d.prozesse = prozesse;
+                // Verbrauch ohne CPU und Grafik; der Akku meldet träge, daher die CPU ebenfalls glätten
+                let rest = d.bilanz.genau.then(|| { dazu(&mut ruhe, d.cpu_watt.unwrap_or(0.0) + gw.unwrap_or(0.0)); let n = ruhe.len().min(10); d.bilanz.entladen - ruhe.iter().rev().take(n).sum::<f32>() / n as f32 });
+                waechter.schritt(usb.as_deref(), rest);
+                d.usb = waechter.erg.clone();
                 let (c, ct) = (d.cpu, d.cpu_temp);
                 let (r, s) = d.netze.iter().fold((0.0, 0.0), |a, n| (a.0 + n.rein as f32, a.1 + n.raus as f32));
                 dazu(&mut d.v.cpu, c);
@@ -316,7 +335,7 @@ pub fn kritisch(p: &Proz) -> bool {
 pub enum Art { App, Hintergrund, Windows }
 /// Eine Zeile im Taskmanager: ein Programm mit allen seinen Prozessen
 #[derive(Clone)]
-pub struct Zeile { pub art: Art, pub haupt: Proz, pub teile: Vec<Proz>, pub cpu: f32, pub ram: u64, pub io: u64, pub gpu: f32 }
+pub struct Zeile { pub art: Art, pub haupt: Proz, pub teile: Vec<Proz>, pub cpu: f32, pub ram: u64, pub io: u64, pub gpu: f32, pub watt: Option<f32> }
 /// Einteilung wie im Windows-Taskmanager: Apps haben ein sichtbares Fenster, Windows-Prozesse liegen im Windows-Ordner.
 pub fn gruppieren(alle: &[Proz], windows: &str) -> Vec<Zeile> {
     let w = format!("{}\\", windows.to_lowercase().trim_end_matches('\\'));
@@ -342,7 +361,7 @@ pub fn gruppieren(alle: &[Proz], windows: &str) -> Vec<Zeile> {
         haupt.haengt = t.iter().any(|p| p.haengt);
         let mut teile: Vec<Proz> = t.iter().map(|p| (*p).clone()).collect();
         teile.sort_by(|a, b| (a.pid != h.pid).cmp(&(b.pid != h.pid)).then(b.ram.cmp(&a.ram)));
-        Zeile { art, cpu: t.iter().map(|p| p.cpu).sum(), ram: t.iter().map(|p| p.ram).sum(), io: t.iter().map(|p| p.lesen + p.schreiben).sum(), gpu: t.iter().map(|p| p.gpu).sum::<f32>().min(100.0), haupt, teile }
+        Zeile { art, cpu: t.iter().map(|p| p.cpu).sum(), ram: t.iter().map(|p| p.ram).sum(), io: t.iter().map(|p| p.lesen + p.schreiben).sum(), gpu: t.iter().map(|p| p.gpu).sum::<f32>().min(100.0), watt: t.iter().map(|p| p.watt).try_fold(0.0, |s, w| w.map(|w| s + w)), haupt, teile }
     }).collect()
 }
 fn kritisch_name(n: &str) -> bool { NIE.contains(&n.to_lowercase().as_str()) }

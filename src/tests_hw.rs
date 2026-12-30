@@ -124,7 +124,9 @@ fn ram_test(gb: f32, runden: usize, f: &Fortschritt) -> Erg<(u64, f32)> {
 #[derive(Default)]
 pub struct Last { stopp: AtomicBool, fehler: AtomicU64, runden: AtomicU64 }
 #[derive(Clone, Default)]
-pub struct LastErg { pub sek: f32, pub max: Option<f32>, pub grob: bool, pub takt_min: u32, pub takt_start: u32, pub fehler: u64, pub grund: String }
+pub struct LastErg { pub cpu: bool, pub gpu: Option<GpuErg>, pub akku_hilft: f32, pub sek: f32, pub max: Option<f32>, pub grob: bool, pub takt_min: u32, pub takt_start: u32, pub fehler: u64, pub grund: String }
+#[derive(Clone, Default)]
+pub struct GpuErg { pub name: String, pub max: Option<f32>, pub watt: Option<f32>, pub takt_max: u32, pub takt_min: u32, pub fehler: u64, pub aus: Option<String> }
 #[inline(always)]
 fn rechnen_kern() -> u64 {
     let mut a = [0f64; 64];
@@ -137,43 +139,80 @@ unsafe fn rechnen_avx() -> u64 { rechnen_kern() }
 fn rechnen() -> u64 {
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") { unsafe { rechnen_avx() } } else { rechnen_kern() }
 }
-fn stress(live: Live, minuten: u32, limit: f32, f: &Fortschritt) -> Erg<LastErg> {
+/// Was belastet wird und wann Schluss ist
+#[derive(Clone)]
+pub struct Plan { cpu: bool, gpu: Option<(usize, String)>, minuten: u32, limit: f32, limit_gpu: f32 }
+/// Warum die Grafikkarte gerade nicht belastet werden darf
+fn gpu_halt(d: &crate::live::Daten, i: usize, limit: f32) -> Option<String> {
+    let Some(g) = d.gpus.get(i) else { return Some("Die Grafikkarte ist nicht mehr da".into()) };
+    if d.akku.as_ref().is_some_and(|a| !a.netz) { return Some("Das Netzteil ist nicht angesteckt".into()); }
+    match g.temp { None => Some("Die Karte liefert keine Temperatur".into()), Some(t) if t >= limit => Some(format!("Temperaturgrenze der Grafikkarte von {limit:.0} °C erreicht")), _ => None }
+}
+fn stress(live: Live, p: Plan, f: &Fortschritt) -> Erg<LastErg> {
     use windows::Win32::System::Threading::*;
-    let soll = rechnen();
+    if let Some((i, _)) = &p.gpu { if let Some(h) = gpu_halt(&sperre(&live.d), *i, p.limit_gpu) { return Err(format!("{h}. Der Grafiktest startet deshalb nicht.")); } }
     let l = Arc::new(Last::default());
-    let n = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4);
+    let gs = Arc::new(crate::gpu::Stand::default());
+    let gt = p.gpu.clone().map(|(_, n)| { let gs = gs.clone(); std::thread::spawn(move || crate::gpu::last(&n, &gs, false)) });
+    if gt.is_some() {
+        f.sag("Die Grafikkarte wird vorbereitet …");
+        while !gs.bereit.load(Relaxed) && !gt.as_ref().unwrap().is_finished() && !f.ab() { std::thread::sleep(Duration::from_millis(50)); }
+    }
+    let soll = rechnen();
+    let n = if p.cpu { std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4) } else { 0 };
     let start = Instant::now();
-    let mut e = LastErg { takt_min: u32::MAX, takt_start: sperre(&live.d).mhz, grund: "Zeit abgelaufen".into(), ..Default::default() };
+    let mut e = LastErg { cpu: p.cpu, takt_min: u32::MAX, takt_start: sperre(&live.d).mhz, grund: "Zeit abgelaufen".into(), gpu: p.gpu.as_ref().map(|g| GpuErg { name: g.1.clone(), takt_min: u32::MAX, ..Default::default() }), ..Default::default() };
     let faeden: Vec<_> = (0..n).map(|_| { let l = l.clone(); std::thread::spawn(move || {
         // niedrige Priorität: Rigly und Windows bleiben bedienbar
         unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }
         while !l.stopp.load(Relaxed) { if rechnen() != soll { l.fehler.fetch_add(1, Relaxed); } l.runden.fetch_add(1, Relaxed); }
     }) }).collect();
-    let mut heiss = 0;
-    let mut takt = 0;
-    while start.elapsed().as_secs() < minuten as u64 * 60 {
+    let (mut heiss, mut takt, mut gpu_schlecht) = (0, 0, 0);
+    while start.elapsed().as_secs() < p.minuten as u64 * 60 {
         std::thread::sleep(Duration::from_millis(500));
         if f.ab() { e.grund = "von dir beendet".into(); break; }
-        let (t, m, g, k) = { let d = sperre(&live.d); (d.cpu_temp, d.mhz, d.temp_grob, d.takt) };
-        if k != takt {
-            takt = k;
-            if let Some(t) = t { e.max = Some(e.max.unwrap_or(0.0).max(t)); heiss = if t >= limit { heiss + 1 } else { 0 }; }
-            e.grob = g;
-            if start.elapsed().as_secs() > 5 && m > 0 { e.takt_min = e.takt_min.min(m); }
-            if start.elapsed().as_secs() < 5 { e.takt_start = e.takt_start.max(m); }
-        }
-        if heiss >= 2 { e.grund = format!("Temperaturgrenze von {limit:.0} °C erreicht"); break; }
-        if l.fehler.load(Relaxed) > 0 { e.grund = "Rechenfehler gefunden".into(); break; }
         let s = start.elapsed().as_secs();
-        f.anteil(s as f32 / (minuten * 60) as f32);
-        f.sag(format!("Volle Last seit {}:{:02} Min. · CPU {}", s / 60, s % 60, t.map(|t| format!("{t:.0} °C")).unwrap_or("ohne Temperatur".into())));
+        let d = { let d = sperre(&live.d); (d.cpu_temp, d.mhz, d.temp_grob, d.takt, d.gpus.get(p.gpu.as_ref().map(|g| g.0).unwrap_or(0)).cloned(), p.gpu.as_ref().and_then(|g| gpu_halt(&d, g.0, p.limit_gpu)), d.bilanz) };
+        let (t, m) = (d.0, d.1);
+        if d.3 != takt {
+            takt = d.3;
+            if let Some(t) = t { e.max = Some(e.max.unwrap_or(0.0).max(t)); heiss = if t >= p.limit { heiss + 1 } else { 0 }; }
+            e.grob = d.2;
+            if s > 5 && m > 0 { e.takt_min = e.takt_min.min(m); }
+            if s < 5 { e.takt_start = e.takt_start.max(m); }
+            if d.6.netz && d.6.entladen > 1.0 { e.akku_hilft = e.akku_hilft.max(d.6.entladen); }
+            if let (Some(x), Some(g)) = (&mut e.gpu, &d.4) {
+                if let Some(t) = g.temp { x.max = Some(x.max.unwrap_or(0.0).max(t)); }
+                if let Some(w) = g.watt { x.watt = Some(x.watt.unwrap_or(0.0).max(w)); }
+                if let Some(k) = g.takt { x.takt_max = x.takt_max.max(k); if s > 5 { x.takt_min = x.takt_min.min(k); } }
+                gpu_schlecht = if d.5.is_some() { gpu_schlecht + 1 } else { 0 };
+            }
+        }
+        if heiss >= 2 { e.grund = format!("Temperaturgrenze von {:.0} °C erreicht", p.limit); break; }
+        // zwei Messungen hintereinander, damit ein einzelner Ausreißer nichts abbricht
+        if gpu_schlecht >= 2 { e.grund = d.5.unwrap_or_default(); break; }
+        if l.fehler.load(Relaxed) + gs.fehler.load(Relaxed) > 0 { e.grund = "Rechenfehler gefunden".into(); break; }
+        if gt.as_ref().is_some_and(|t| t.is_finished()) { e.grund = "Der Grafiktest ist ausgefallen".into(); break; }
+        f.anteil(s as f32 / (p.minuten * 60) as f32);
+        let mut z = vec![format!("Volle Last seit {}:{:02} Min.", s / 60, s % 60)];
+        if p.cpu { z.push(format!("CPU {}", t.map(|t| format!("{t:.0} °C")).unwrap_or("ohne Temperatur".into()))); }
+        if let (Some(_), Some(g)) = (&p.gpu, &d.4) { z.push(format!("GPU {}{}", g.temp.map(|t| format!("{t:.0} °C")).unwrap_or_default(), g.watt.map(|w| format!(", {w:.0} W")).unwrap_or_default())); }
+        f.sag(z.join(" · "));
     }
     l.stopp.store(true, Relaxed);
+    gs.stopp.store(true, Relaxed);
     for x in faeden { let _ = x.join(); }
     e.sek = start.elapsed().as_secs_f32();
     e.fehler = l.fehler.load(Relaxed);
+    if let (Some(t), Some(x)) = (gt, &mut e.gpu) {
+        x.aus = t.join().unwrap_or_else(|_| Err("Interner Fehler".into())).err();
+        x.fehler = gs.fehler.load(Relaxed);
+        if x.aus.is_some() && !gs.bereit.load(Relaxed) { return Err(x.aus.clone().unwrap()); }
+    }
     Ok(e)
 }
+/// So viel Grafikspeicher lässt sich prüfen, ohne dem laufenden Bild etwas wegzunehmen
+fn vram_frei(g: &crate::live::Gpu) -> Option<f32> { g.vram.map(|(b, n)| (n.saturating_sub(b) as f32 / (1u64 << 30) as f32 - 0.7).max(0.0)) }
 
 // ------------------------------------------------------------------ Latenz
 #[derive(Clone, Default, Debug)]
@@ -319,31 +358,44 @@ pub struct SeiteTests {
     ram: Laden<(u64, f32)>,
     min: u32,
     last: Laden<LastErg>,
+    ziel: u8,
+    karte: Option<usize>,
+    vram: Laden<(u64, u64)>,
+    vram_gb: f32,
+    vram_runden: u32,
     lat: Laden<LatErg>,
     lat_sek: u64,
 }
 impl Default for SeiteTests {
-    fn default() -> Self { Self { tab: 0, lw: 0, ssd: Default::default(), gb: 0.0, runden: 8, ram: Default::default(), min: 10, last: Default::default(), lat: Default::default(), lat_sek: 60 } }
+    fn default() -> Self { Self { tab: 0, lw: 0, ssd: Default::default(), gb: 0.0, runden: 8, ram: Default::default(), min: 10, last: Default::default(), ziel: 0, karte: None, vram: Default::default(), vram_gb: 0.0, vram_runden: 16, lat: Default::default(), lat_sek: 60 } }
 }
 impl SeiteTests {
+    fn kartenwahl(&mut self, ui: &mut Ui, d: &crate::live::Daten) {
+        if self.karte.is_none_or(|k| k >= d.gpus.len()) { self.karte = d.gpus.iter().position(|g| g.nvidia).or((!d.gpus.is_empty()).then_some(0)); }
+        let Some(mut i) = self.karte else { return };
+        if d.gpus.len() > 1 { ui.horizontal(|ui| { ui.label("Karte"); ComboBox::from_id_salt("karte").selected_text(&d.gpus[i].name).width(300.0).show_ui(ui, |ui| for (j, g) in d.gpus.iter().enumerate() { ui.selectable_value(&mut i, j, &g.name); }); }); }
+        if self.karte != Some(i) { self.karte = Some(i); self.vram_gb = 0.0; }
+    }
     pub fn stopp(&mut self) {
-        for p in [self.ssd.job.as_ref().map(|j| &j.p), self.ram.job.as_ref().map(|j| &j.p), self.last.job.as_ref().map(|j| &j.p), self.lat.job.as_ref().map(|j| &j.p)].into_iter().flatten() { p.stopp.store(true, Relaxed); }
+        for p in [self.ssd.job.as_ref().map(|j| &j.p), self.ram.job.as_ref().map(|j| &j.p), self.last.job.as_ref().map(|j| &j.p), self.lat.job.as_ref().map(|j| &j.p), self.vram.job.as_ref().map(|j| &j.p)].into_iter().flatten() { p.stopp.store(true, Relaxed); }
         // Testdatei und Kernelaufzeichnung sauber abschließen
         for _ in 0..40 {
-            self.ssd.pruef(); self.lat.pruef(); self.last.pruef(); self.ram.pruef();
-            if !(self.ssd.laeuft() || self.lat.laeuft()) { break; }
+            self.ssd.pruef(); self.lat.pruef(); self.last.pruef(); self.ram.pruef(); self.vram.pruef();
+            if !(self.ssd.laeuft() || self.lat.laeuft() || self.last.laeuft() || self.vram.laeuft()) { break; }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
     #[cfg(feature = "demo")]
+    pub fn demo_tab(&mut self, n: u8) { self.tab = n as usize; self.ziel = 2; if self.last.da.is_none() { self.last.da = Some(LastErg { cpu: true, sek: 600.0, max: Some(91.0), takt_min: 3100, takt_start: 4600, grund: "Zeit abgelaufen".into(), akku_hilft: 12.0, gpu: Some(GpuErg { name: "NVIDIA GeForce RTX 5060 Laptop GPU".into(), max: Some(78.0), watt: Some(99.0), takt_max: 2430, takt_min: 2050, ..Default::default() }), ..Default::default() }); } }
+    #[cfg(feature = "demo")]
     pub fn demo(&mut self) { self.ssd.da = Some(SsdErg { lesen: 6820.0, schreiben: 5310.0, l32: 2950.0, s32: 2410.0, l1: 78.0, s1: 214.0 }); }
     pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         kopf(ui, "Tests", "Wie schnell und wie stabil ist der Rechner?");
-        reiter(ui, &mut self.tab, &[(0, "SSD-Geschwindigkeit"), (1, "Arbeitsspeicher"), (2, "Dauerlast"), (3, "Latenz")]);
-        self.ssd.pruef(); self.ram.pruef(); self.last.pruef(); self.lat.pruef();
-        let frei = !(self.ssd.laeuft() || self.ram.laeuft() || self.last.laeuft() || self.lat.laeuft());
+        reiter(ui, &mut self.tab, &[(0, "SSD-Geschwindigkeit"), (1, "Arbeitsspeicher"), (2, "Dauerlast"), (4, "Grafikspeicher"), (3, "Latenz")]);
+        self.ssd.pruef(); self.ram.pruef(); self.last.pruef(); self.lat.pruef(); self.vram.pruef();
+        let frei = !(self.vram.laeuft() || self.ssd.laeuft() || self.ram.laeuft() || self.last.laeuft() || self.lat.laeuft());
         let d = sperre(&g.live.d).clone();
-        for (i, p, n) in [(0, self.ssd.job.as_ref().map(|j| &j.p), "SSD-Test"), (1, self.ram.job.as_ref().map(|j| &j.p), "RAM-Test"), (2, self.last.job.as_ref().map(|j| &j.p), "Dauerlast"), (3, self.lat.job.as_ref().map(|j| &j.p), "Latenzmessung")] {
+        for (i, p, n) in [(0, self.ssd.job.as_ref().map(|j| &j.p), "SSD-Test"), (1, self.ram.job.as_ref().map(|j| &j.p), "RAM-Test"), (2, self.last.job.as_ref().map(|j| &j.p), "Dauerlast"), (3, self.lat.job.as_ref().map(|j| &j.p), "Latenzmessung"), (4, self.vram.job.as_ref().map(|j| &j.p), "Grafikspeicher-Test")] {
             if let Some(p) = p.filter(|_| i != self.tab) { leise(ui, format!("Im Hintergrund läuft noch: {n}")); warten(ui, p); }
         }
         match self.tab {
@@ -402,18 +454,32 @@ impl SeiteTests {
             2 => {
                 karte(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    leise(ui, "Alle CPU-Kerne rechnen unter Volllast und prüfen ihre Ergebnisse. Zeigt, ob Kühlung und Prozessor durchhalten. Die Grafikkarte wird nicht belastet.");
-                    if d.cpu_temp.is_none() { hinweis(ui, MITTEL, "Rigly sieht gerade keine CPU-Temperatur und kann deshalb nicht bei Hitze abbrechen. Der Prozessor schützt sich zwar selbst, besser ist es, zuerst unter „Sensoren & Zustand“ den Sensortreiber einzurichten."); }
+                    leise(ui, "Rechnet unter Volllast und prüft jedes Ergebnis. Zeigt, ob Kühlung, Prozessor und Grafikkarte durchhalten.");
+                    ui.add_enabled_ui(frei, |ui| { reiter(ui, &mut self.ziel, &[(0, "Prozessor"), (1, "Grafikkarte"), (2, "Beides gleichzeitig")]); if self.ziel > 0 { self.kartenwahl(ui, &d); } });
+                    let halt = (self.ziel > 0).then(|| gpu_halt(&d, self.karte.unwrap_or(0), g.opt.limit_gpu)).flatten();
+                    if let Some(h) = &halt { if frei { hinweis(ui, MITTEL, &format!("{h}. So startet der Grafiktest nicht.")); } }
+                    if self.ziel == 1 {} else if d.cpu_temp.is_none() { hinweis(ui, MITTEL, "Rigly sieht gerade keine CPU-Temperatur und kann deshalb nicht bei Hitze abbrechen. Der Prozessor schützt sich zwar selbst, besser ist es, zuerst unter „Sensoren & Zustand“ den Sensortreiber einzurichten."); }
                     else if d.temp_grob { hinweis(ui, MITTEL, "Die angezeigte Temperatur ist nur ein grober Wert vom Mainboard. Für einen verlässlichen Abbruch bei Hitze zuerst unter „Sensoren & Zustand“ den Sensortreiber einrichten."); }
                     ui.horizontal(|ui| {
                         ui.label("Dauer"); ui.add(Slider::new(&mut self.min, 1..=60).suffix(" Min."));
-                        leise(ui, format!("bricht ab {:.0} °C ab (Einstellungen)", g.opt.temp_limit));
-                        if haupt_an(ui, frei, "Starten").clicked() { let (l, m, t) = (g.live.clone(), self.min, g.opt.temp_limit); self.last.da = None; self.last.start(move |f| stress(l, m, t, f)); }
+                        leise(ui, format!("bricht ab bei {} (Einstellungen)", match self.ziel { 0 => format!("{:.0} °C", g.opt.temp_limit), 1 => format!("{:.0} °C", g.opt.limit_gpu), _ => format!("CPU {:.0} °C oder GPU {:.0} °C", g.opt.temp_limit, g.opt.limit_gpu) }));
+                        if haupt_an(ui, frei && halt.is_none(), "Starten").clicked() {
+                            let i = self.karte.unwrap_or(0);
+                            let p = Plan { cpu: self.ziel != 1, gpu: d.gpus.get(i).filter(|_| self.ziel > 0).map(|k| (i, k.name.clone())), minuten: self.min, limit: g.opt.temp_limit, limit_gpu: g.opt.limit_gpu };
+                            let l = g.live.clone();
+                            self.last.da = None;
+                            self.last.start(move |f| stress(l, p, f));
+                        }
                     });
                     if let Some(j) = &self.last.job { warten(ui, &j.p); }
                     let ak = akzent(ui);
-                    kurve(ui, &[(&d.v.cpu, ak), (&d.v.cpu_temp, SCHLECHT)], 110.0, vec2(ui.available_width(), 130.0));
-                    leise(ui, format!("violett: Last, rot: Temperatur · jetzt {:.0} %{}{}", d.cpu, d.cpu_temp.map(|t| format!(", {t:.0} °C")).unwrap_or_default(), if d.mhz > 0 { format!(", {} GHz", zahl(d.mhz as f64 / 1000.0, 2)) } else { String::new() }));
+                    if let Some((v, k)) = self.karte.filter(|_| self.ziel > 0).and_then(|i| Some((d.v.gpus.get(i)?, d.gpus.get(i)?))) {
+                        kurve(ui, &[(&v.0, BLAU), (&v.1, SCHLECHT)], 110.0, vec2(ui.available_width(), 110.0));
+                        leise(ui, format!("{} · blau: Last, rot: Temperatur · jetzt {:.0} %{}{}{}", k.name, k.last, k.temp.map(|t| format!(", {t:.0} °C")).unwrap_or_default(), k.watt.map(|w| format!(", {w:.0} W")).unwrap_or_default(), k.takt.map(|t| format!(", {t} MHz")).unwrap_or_default()));
+                    }
+                    if self.ziel == 1 { return; }
+                    kurve(ui, &[(&d.v.cpu, ak), (&d.v.cpu_temp, SCHLECHT)], 110.0, vec2(ui.available_width(), 110.0));
+                    leise(ui, format!("Prozessor · violett: Last, rot: Temperatur · jetzt {:.0} %{}{}", d.cpu, d.cpu_temp.map(|t| format!(", {t:.0} °C")).unwrap_or_default(), if d.mhz > 0 { format!(", {} GHz", zahl(d.mhz as f64 / 1000.0, 2)) } else { String::new() }));
                 });
                 if let Some(f) = &self.last.fehler { hinweis(ui, SCHLECHT, f); }
                 if let Some(e) = &self.last.da {
@@ -421,11 +487,48 @@ impl SeiteTests {
                         ui.set_width(ui.available_width());
                         ui.label(fett("Ergebnis", 16.0));
                         zeile(ui, "Gelaufen", format!("{}:{:02} Min., {}", e.sek as u32 / 60, e.sek as u32 % 60, e.grund));
+                        if e.cpu { if e.gpu.is_some() { ui.label(fett("Prozessor", 14.0)); }
                         zeile(ui, "Höchste Temperatur", e.max.map(|t| format!("{}{t:.0} °C", if e.grob { "ca. " } else { "" })).unwrap_or("nicht messbar".into()));
                         if e.takt_min < u32::MAX { zeile(ui, "Takt", format!("anfangs {} GHz, tiefster Wert {} GHz", zahl(e.takt_start as f64 / 1000.0, 2), zahl(e.takt_min as f64 / 1000.0, 2))); }
-                        zeile(ui, "Rechenfehler", e.fehler.to_string());
+                        zeile(ui, "Rechenfehler", e.fehler.to_string()); }
+                        if let Some(x) = &e.gpu {
+                            ui.label(fett(&x.name, 14.0));
+                            zeile(ui, "Höchste Temperatur", x.max.map(|t| format!("{t:.0} °C")).unwrap_or("nicht messbar".into()));
+                            zeile(ui, "Höchste Leistung", x.watt.map(|w| format!("{w:.0} W")).unwrap_or_default());
+                            if x.takt_min < u32::MAX { zeile(ui, "Takt", format!("höchster {} MHz, tiefster {} MHz", x.takt_max, x.takt_min)); }
+                            zeile(ui, "Rechenfehler", x.fehler.to_string());
+                            if let Some(a) = &x.aus { hinweis(ui, SCHLECHT, &format!("Die Grafikkarte ist unter Last ausgefallen: {a}")); }
+                        }
+                        if e.akku_hilft > 1.0 { hinweis(ui, MITTEL, &format!("Das Netzteil allein hat nicht gereicht: Der Akku hat mit bis zu {:.0} W mitgeholfen.", e.akku_hilft)); }
                         leise(ui, "Dass der Takt nach einer Weile sinkt, ist bei Laptops normal. Rechenfehler sind es nie.");
                     });
+                }
+            }
+            4 => {
+                karte(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    leise(ui, "Beschreibt freien Grafikspeicher mit Mustern und liest ihn zurück. Bildfehler, Abstürze in Spielen oder CAD kommen manchmal von defektem Grafikspeicher.");
+                    ui.add_enabled_ui(frei, |ui| self.kartenwahl(ui, &d));
+                    let i = self.karte.unwrap_or(0);
+                    let platz = d.gpus.get(i).and_then(vram_frei);
+                    let halt = gpu_halt(&d, i, g.opt.limit_gpu);
+                    let Some(platz) = platz else { hinweis(ui, MITTEL, "Für diese Karte kennt Rigly den freien Grafikspeicher nicht. Der Test geht nur mit NVIDIA-Karten am Netzteil."); return };
+                    if let Some(h) = halt.as_ref().filter(|_| frei) { hinweis(ui, MITTEL, &format!("{h}. So startet der Test nicht.")); }
+                    if self.vram_gb == 0.0 { self.vram_gb = (platz * 0.9 * 2.0).floor() / 2.0; }
+                    let max = if self.vram.laeuft() { self.vram_gb } else { platz };
+                    ui.add_enabled_ui(frei, |ui| ui.horizontal(|ui| { ui.label("Größe"); ui.add(Slider::new(&mut self.vram_gb, 0.5..=max.max(1.0)).step_by(0.5).suffix(" GB")); ui.add_space(12.0); ui.label("Durchgänge"); ui.add(Slider::new(&mut self.vram_runden, 8..=200)); }));
+                    if haupt_an(ui, frei && halt.is_none() && platz >= 0.5, "Test starten").clicked() {
+                        let (n, b, r, l, lim) = (d.gpus[i].name.clone(), (self.vram_gb.min(platz) as f64 * (1u64 << 30) as f64) as u64, self.vram_runden, g.live.clone(), g.opt.limit_gpu);
+                        self.vram.da = None;
+                        self.vram.start(move |f| crate::gpu::speicher(&n, b, r, f, || gpu_halt(&sperre(&l.d), i, lim), false));
+                    }
+                    if let Some(j) = &self.vram.job { warten(ui, &j.p); }
+                });
+                if let Some(f) = &self.vram.fehler { hinweis(ui, MITTEL, f); }
+                match &self.vram.da {
+                    Some((0, b)) => hinweis(ui, GUT, &format!("Kein Fehler in {} Grafikspeicher. Was andere Programme gerade belegen, kann der Test nicht prüfen.", gib(*b))),
+                    Some((n, _)) => hinweis(ui, SCHLECHT, &format!("{n} falsche Speicherstellen! Übertaktung zurücknehmen und erneut testen. Bleiben die Fehler, ist der Grafikspeicher defekt.")),
+                    None => {}
                 }
             }
             _ => {
@@ -501,11 +604,21 @@ mod tests {
         assert!(!std::fs::read_dir(&p).unwrap().flatten().any(|f| f.file_name().to_string_lossy().starts_with("Rigly-Speed")), "Testdatei bleibt liegen");
     }
     #[test]
+    fn grafik_nur_wenn_sicher() {
+        use crate::live::*;
+        let d = |t, netz| Daten { gpus: vec![Gpu { temp: t, ..Default::default() }], akku: Some(Akku { netz, ..Default::default() }), ..Default::default() };
+        assert!(gpu_halt(&d(Some(60.0), true), 0, 87.0).is_none());
+        for (x, i) in [(d(None, true), 0), (d(Some(60.0), false), 0), (d(Some(87.0), true), 0), (d(Some(60.0), true), 1)] { assert!(gpu_halt(&x, i, 87.0).is_some()); }
+        let live = Live { d: Arc::new(Mutex::new(d(None, true))), sensor_neu: Default::default() };
+        assert!(stress(live, Plan { cpu: false, gpu: Some((0, "x".into())), minuten: 1, limit: 90.0, limit_gpu: 87.0 }, &Fortschritt::neu()).is_err());
+        assert_eq!(vram_frei(&Gpu { vram: Some((2 << 30, 8 << 30)), ..Default::default() }).unwrap(), 5.3);
+    }
+    #[test]
     fn stress_bricht_bei_hitze_ab() {
         let live = Live { d: Default::default(), sensor_neu: Default::default() };
         let l2 = live.clone();
         std::thread::spawn(move || for i in 0..40 { { let mut d = sperre(&l2.d); d.takt = i; d.cpu_temp = Some(60.0 + i as f32 * 5.0); } std::thread::sleep(Duration::from_millis(200)); });
-        let e = stress(live, 1, 90.0, &Fortschritt::neu()).unwrap();
+        let e = stress(live, Plan { cpu: true, gpu: None, minuten: 1, limit: 90.0, limit_gpu: 87.0 }, &Fortschritt::neu()).unwrap();
         assert!(e.grund.contains("Temperatur") && e.sek < 20.0 && e.fehler == 0, "{}", e.grund);
     }
 }

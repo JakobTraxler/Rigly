@@ -58,6 +58,24 @@ pub fn befund(d: &Daten) -> Vec<Punkt> {
     }
     v
 }
+/// Wer braucht wie viel Strom, und was macht ein angestecktes Gerät aus?
+pub fn strom_zeile(ui: &mut Ui, d: &Daten) {
+    if let Some(p) = d.strom.programme {
+        let z = |w: f32| format!("{} W", zahl(w as f64, 0));
+        leise(ui, match (d.bilanz.verbrauch, d.strom.rest) {
+            (Some(v), Some(r)) => format!("Strom: Laptop {}{}, davon Programme etwa {}, Rest {} (Bildschirm, WLAN, USB, Leerlauf)", if d.bilanz.genau { "" } else { "etwa " }, z(v), z(p), z(r)),
+            _ => format!("Strom: Programme zusammen etwa {}", z(p)),
+        }).on_hover_text("Rigly teilt die gemessene Leistung von CPU und NVIDIA-Karte nach Auslastung auf die Programme auf. Es sind Schätzwerte.");
+    }
+    for (_, n, w) in &d.usb {
+        use crate::strom::UsbWatt::*;
+        match w {
+            Misst => leise(ui, format!("USB: {n} angesteckt, Rigly misst …")),
+            Watt(w) => ui.label(fett(format!("USB: {n} zieht etwa {} W", zahl(*w as f64, 0)), 14.0)).on_hover_text("So viel mehr braucht der Laptop, seit das Gerät angesteckt ist."),
+            Kaum => leise(ui, format!("USB: {n} braucht unter 1 W")),
+        };
+    }
+}
 impl SeiteLive {
     pub fn prozesse(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         let d = sperre(&g.live.d).clone();
@@ -81,6 +99,7 @@ impl SeiteLive {
                 if ui.add_enabled(sel.as_ref().is_some_and(|p| p.exe.is_some()), Button::new("Dateipfad öffnen")).clicked() { zeigen(sel.unwrap().exe.as_ref().unwrap()); }
             });
         });
+        strom_zeile(ui, &d);
         let q = self.suche.to_lowercase();
         let mut sort = self.sort.unwrap_or((2, true));
         let mut z = gruppieren(&d.prozesse, &windir().to_string_lossy());
@@ -92,7 +111,8 @@ impl SeiteLive {
                 2 => a.cpu.total_cmp(&b.cpu),
                 3 => a.ram.cmp(&b.ram),
                 4 => a.io.cmp(&b.io),
-                _ => a.gpu.total_cmp(&b.gpu),
+                5 => a.gpu.total_cmp(&b.gpu),
+                _ => a.watt.unwrap_or(0.0).total_cmp(&b.watt.unwrap_or(0.0)),
             }.then(a.ram.cmp(&b.ram)).then(b.haupt.pid.cmp(&a.haupt.pid));
             if sort.1 { o.reverse() } else { o }
         });
@@ -110,20 +130,20 @@ impl SeiteLive {
         }
         let ak = akzent(ui);
         let mut ende = None;
-        egui_tabelle(ui, "proz", &[Column::remainder().at_least(240.0).clip(true), Column::initial(70.0), Column::initial(90.0), Column::initial(100.0), Column::initial(110.0), Column::initial(80.0)])
+        egui_tabelle(ui, "proz", &[Column::remainder().at_least(240.0).clip(true), Column::initial(70.0), Column::initial(90.0), Column::initial(100.0), Column::initial(110.0), Column::initial(70.0), Column::initial(80.0)])
             .sense(Sense::click())
-            .header(28.0, |mut h| for (i, t) in ["Name", "PID", "CPU", "RAM", "Datenträger", "GPU"].iter().enumerate() { h.col(|ui| sortkopf(ui, t, i, &mut sort, i > 1)); })
+            .header(28.0, |mut h| for (i, t) in ["Name", "PID", "CPU", "RAM", "Datenträger", "GPU", "Strom"].iter().enumerate() { h.col(|ui| sortkopf(ui, t, i, &mut sort, i > 1)); })
             .body(|b| b.rows(28.0, v.len(), |mut r| {
                 let (p, teil, anz, w) = match &v[r.index()] {
                     R::Kopf(art, n) => {
                         let auf = !self.zu.contains(art);
                         r.col(|ui| { pfeil(ui, auf); ui.label(fett(format!("{} ({n})", match art { Art::App => "Apps", Art::Hintergrund => "Hintergrundprozesse", Art::Windows => "Windows-Prozesse" }), 14.5).color(ak)); });
-                        for _ in 0..5 { r.col(|_| {}); }
+                        for _ in 0..6 { r.col(|_| {}); }
                         if r.response().on_hover_cursor(CursorIcon::PointingHand).clicked() { if auf { self.zu.insert(*art); } else { self.zu.remove(art); } }
                         return;
                     }
-                    R::Prog(z) => (&z.haupt, false, z.teile.len(), (z.cpu, z.ram, z.io, z.gpu)),
-                    R::Teil(p) => (*p, true, 1, (p.cpu, p.ram, p.lesen + p.schreiben, p.gpu)),
+                    R::Prog(z) => (&z.haupt, false, z.teile.len(), (z.cpu, z.ram, z.io, z.gpu, z.watt)),
+                    R::Teil(p) => (*p, true, 1, (p.cpu, p.ram, p.lesen + p.schreiben, p.gpu, p.watt)),
                 };
                 r.set_selected(self.gewaehlt == Some((p.pid, p.start)));
                 let heiss = |ui: &mut Ui, a: f32, t: String| {
@@ -146,6 +166,10 @@ impl SeiteLive {
                 r.col(|ui| heiss(ui, w.1 as f32 / d.ram_ges.max(1) as f32 * 4.0, gib(w.1)));
                 r.col(|ui| heiss(ui, w.2 as f32 / 1e8, if w.2 == 0 { "0".into() } else { rate(w.2 as f64) }));
                 r.col(|ui| heiss(ui, w.3 / 100.0, format!("{:.0} %", w.3)));
+                r.col(|ui| match w.4 {
+                    Some(x) => heiss(ui, x / 30.0, if x < 0.05 { "0 W".into() } else { format!("{} W", zahl(x as f64, 1)) }),
+                    None => { leise(ui, "–").on_hover_text("Rigly kennt die CPU-Leistung noch nicht. Dafür unter „Sensoren & Zustand“ den Sensortreiber einrichten."); }
+                });
                 let a = r.response();
                 if a.clicked() || a.secondary_clicked() { self.gewaehlt = Some((p.pid, p.start)); }
                 a.context_menu(|ui| {

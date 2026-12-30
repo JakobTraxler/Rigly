@@ -52,6 +52,27 @@ pub fn punkt_skript(name: &str) -> String {
 #[derive(Clone, serde::Deserialize, Default)]
 #[serde(default)]
 pub struct Punkt { nr: u32, zeit: String, name: String }
+/// Wiederherstellungspunkt vor einer Deinstallation. „Ohne Punkt weiter“ überspringt nur ihn, „Abbrechen“ stoppt alles (Err).
+pub fn punkt_anlegen(name: &str, f: &Fortschritt) -> Erg<()> { punkt_mit(&punkt_skript(name), f) }
+fn punkt_mit(skript: &str, f: &Fortschritt) -> Erg<()> {
+    const K: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore";
+    const N: &str = "SystemRestorePointCreationFrequency";
+    let alt = reg::auf(Wurzel::Hklm, K).and_then(|k| k.get_u32(N).ok());
+    f.sag("Wiederherstellungspunkt wird angelegt, das dauert etwa eine Minute …");
+    f.biete(Some("Ohne Punkt weiter"));
+    let r = powershell_bis(skript, || f.ab() || f.weiter());
+    f.biete(None);
+    match r {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            // Das abgebrochene Skript konnte seine Einstellung nicht mehr zurückstellen
+            if let Ok(k) = Wurzel::Hklm.key().create(K) { let _ = match alt { Some(a) => k.set_u32(N, a), None => k.remove_value(N) }; }
+            log("Wiederherstellungspunkt übersprungen");
+        }
+        Err(e) => log(&format!("Kein Wiederherstellungspunkt: {e}")),
+    }
+    if f.ab() { Err("Abgebrochen. Es wurde nichts deinstalliert.".into()) } else { Ok(()) }
+}
 pub fn punkte() -> Erg<Vec<Punkt>> {
     let mut v: Vec<Punkt> = ps_json("@(Get-ComputerRestorePoint -EA SilentlyContinue|%{[pscustomobject]@{nr=[int]$_.SequenceNumber;zeit=$_.ConvertToDateTime($_.CreationTime).ToString('yyyy-MM-dd HH:mm');name=\"$($_.Description)\"}})|ConvertTo-Json -Compress")?;
     v.reverse();
@@ -196,6 +217,8 @@ pub struct SeiteWindows {
     pkt_lief: bool,
     pub plan: Laden<Vec<Plan>>,
     plan_lief: bool,
+    pub fress: Laden<crate::strom::Fresser>,
+    fress_zeit: f64,
     pub tw: Option<Vec<bool>>,
 }
 impl SeiteWindows {
@@ -346,6 +369,66 @@ impl SeiteWindows {
             if !f.is_empty() { g.sag(f.join("\n"), false); }
         }
     }
+    fn fresser(&mut self, ui: &mut Ui, g: &mut Gemeinsam, d: &crate::live::Daten) {
+        use crate::live::Art;
+        self.fress.pruef();
+        if !cfg!(feature = "demo") && !self.fress.laeuft() && (self.fress.nie() || g.zeit - self.fress_zeit > 10.0) { self.fress_zeit = g.zeit; let p = d.prozesse.clone(); self.fress.start(move |_| crate::strom::fresser(p)); }
+        karte(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(fett("Akkufresser", 16.0));
+            crate::s_live::strom_zeile(ui, d);
+            if d.akku.is_some() && !d.bilanz.netz { if d.usb.is_empty() { leise(ui, "Tipp: Steck jetzt ein Handy an, dann zeigt Rigly nach etwa 30 Sekunden, wie viel es zieht."); } }
+            else if d.akku.is_some() { leise(ui, "Was ein Gerät am USB-Anschluss zieht, kann Rigly nur im Akkubetrieb messen."); }
+            let mut z = crate::live::gruppieren(&d.prozesse, &windir().to_string_lossy());
+            z.retain(|z| z.watt.is_some_and(|w| w >= 0.1));
+            z.sort_by(|a, b| b.watt.unwrap_or(0.0).total_cmp(&a.watt.unwrap_or(0.0)));
+            let max = z.first().and_then(|z| z.watt).unwrap_or(1.0);
+            for x in z.iter().take(5) {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(vec2(250.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_min_width(250.0);
+                        g.sym.zeigen(ui, &x.haupt.exe.as_ref().map(|e| e.display().to_string()).unwrap_or_default(), &x.haupt.name, 18.0);
+                        ui.add(Label::new(if x.art == Art::Windows { format!("{} (Windows)", x.haupt.name) } else { x.haupt.name.clone() }).truncate());
+                    });
+                    let c = akzent(ui);
+                    balken(ui, x.watt.unwrap() / max, (ui.available_width() - 90.0).clamp(60.0, 380.0), 10.0, c);
+                    ui.label(format!("{} W", zahl(x.watt.unwrap() as f64, 1)));
+                });
+            }
+            let Some(f) = self.fress.da.clone() else { if let Some(e) = &self.fress.fehler { hinweis(ui, MITTEL, e); } return };
+            if f.karte.is_some() || !f.gpu.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(fett("NVIDIA-Karte", 14.5));
+                    match f.karte { Some(true) => marke(ui, "eingeschaltet", MITTEL), Some(false) => marke(ui, "schläft", GUT), None => {} }
+                });
+                if f.karte == Some(false) { leise(ui, "Die Karte ist ausgeschaltet und braucht praktisch keinen Strom."); }
+                else if f.gpu.is_empty() { leise(ui, "Gerade benutzt kein Programm die Karte."); }
+                else {
+                    leise(ui, "Diese Programme benutzen die Karte und können sie im Akkubetrieb wach halten. „Sparsame Grafik“ stellt ein Programm in Windows auf die eingebaute Grafik um und wirkt nach seinem nächsten Start.");
+                    for p in f.gpu.iter().take(12) {
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui_with_layout(vec2(250.0, 24.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(250.0); g.sym.zeigen(ui, &p.exe, &p.name, 18.0); ui.add(Label::new(&p.name).truncate()); });
+                            ui.allocate_ui_with_layout(vec2(210.0, 24.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(210.0); leise(ui, format!("{:.0} MB{}", p.mb, if p.last >= 0.5 { format!(", arbeitet ({:.0} %)", p.last) } else { ", ruht".into() })); });
+                            let win = p.exe.is_empty() || p.exe.to_lowercase().starts_with(&windir().to_string_lossy().to_lowercase());
+                            if p.name.eq_ignore_ascii_case("dwm.exe") { leise(ui, "Windows-Oberfläche: Ein Bildschirm hängt an dieser Karte."); }
+                            else if !win {
+                                let an = crate::strom::sparsam(&p.exe);
+                                if ui.button(if an { "Wieder automatisch" } else { "Sparsame Grafik" }).clicked() {
+                                    match crate::strom::sparsam_setzen(&p.exe, !an) { Ok(_) => g.sag(format!("{} nutzt ab dem nächsten Start {}.", p.name, if an { "wieder die Karte, die Windows wählt" } else { "die sparsame Grafik" }), true), Err(e) => g.sag(e, false) }
+                                }
+                                if an { marke(ui, "sparsam ab nächstem Start", GUT); }
+                            }
+                        });
+                    }
+                }
+            }
+            ui.add_space(6.0);
+            ui.label(fett("Verhindert Standby oder dunklen Bildschirm", 14.5));
+            if f.sperren.is_empty() { leise(ui, "Nichts. Der Laptop darf von selbst schlafen gehen."); }
+            for s in &f.sperren { ui.horizontal(|ui| { marke(ui, &s.art, MITTEL); ui.label(&s.wer); leise(ui, &s.grund); }); }
+        });
+    }
     pub fn energie(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         kopf(ui, "Akku & Energie", "Wie viel Watt hereinkommen, wie viel der Laptop braucht und wie es dem Akku geht.");
         let d = sperre(&g.live.d).clone();
@@ -411,6 +494,7 @@ impl SeiteWindows {
                 });
             }
         }
+        self.fresser(ui, g, &d);
         self.plan.pruef();
         let frei = !g.kon.laeuft();
         if self.plan.nie() || (self.plan_lief && frei) { self.plan_lief = false; self.plan.start(|_| plaene()); }
@@ -488,6 +572,18 @@ mod tests {
         assert_eq!(plaene_lesen(t), [Plan { id: "381b4222-f694-41f0-9685-ff5bb260df2e".into(), name: "Ausbalanciert".into(), an: true }, Plan { id: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".into(), name: "High performance".into(), an: false }]);
     }
     #[test]
+    fn punkt_ueberspringen() {
+        let lauf = |f: Fortschritt| { let t = std::time::Instant::now(); (punkt_mit("Start-Sleep 30", &f), t.elapsed().as_secs()) };
+        let (a, b) = (Fortschritt::neu(), Fortschritt::neu());
+        let a2 = a.clone();
+        b.stopp.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(400)); if let Some(k) = sperre(&a2.knopf).as_mut() { k.1 = true; } });
+        let (r, t) = lauf(a);
+        assert!(r.is_ok() && t < 10, "überspringen: {r:?} nach {t} s");
+        let (r, t) = lauf(b);
+        assert!(r.is_err() && t < 10, "abbrechen: {r:?} nach {t} s");
+    }
+    #[test]
     fn codes() {
         assert_eq!(stoppcode("0x0000009f (0x0000000000000003, 0xffff, 0x1, 0x2)").0, 0x9F);
         assert_eq!(stoppcode("0x00000000").0, 0);
@@ -522,6 +618,7 @@ mod tests {
     fn alle_skripte() {
         let _ = (punkte(), ereignisse(), hardware_laden());
         ps_schritt("p", &punkt_skript("Rigly: vor O'Neil’s Tool"));
+        crate::start::skripte();
         crate::updates::skripte();
         crate::programme::skripte();
     }
@@ -544,6 +641,8 @@ mod tests {
         v.push(("Energiezähler", Ok(format!("{:?}", crate::hw::Energiezaehler::neu().cpu()))));
         v.push(("Laufwerke", Ok(format!("{:?}", crate::hw::ssds().iter().map(|s| (s.name.clone(), s.art.clone(), gr(s.groesse), s.gesund)).collect::<Vec<_>>()))));
         v.push(("Volumen", Ok(format!("{:?}", crate::live::volumen().iter().map(|s| (s.pfad.clone(), gr(s.frei))).collect::<Vec<_>>()))));
+        v.extend(crate::strom::echt());
+        v.extend(crate::gpu::echt());
         v.extend(crate::updates::echt());
         let mut schlecht = vec![];
         for (n, r) in v {

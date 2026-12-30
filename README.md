@@ -1,3 +1,5 @@
+<img src="assets/logo.png" width="96" alt="">
+
 # Rigly
 
 Wartungswerkzeug für Windows 10/11 (64 Bit): Taskmanager mit Temperaturen, Deinstaller mit Restesuche, Updates und Treiber, Autostart, Speicher aufräumen, doppelte Dateien, Registry, Reparatur, Absturz-Analyse und Tests.
@@ -31,6 +33,9 @@ Tests: `cargo test --target x86_64-pc-windows-gnu` (unter Windows oder mit Wine)
 | `src/aufraeumen.rs` | Speicher, doppelte Dateien, Registry-Bereinigung |
 | `src/windows_seite.rs` | Hardware, Reparatur, Abstürze, Entrümpeln, Akku & Energie |
 | `src/tests_hw.rs` | SSD-, RAM-, Last- und Latenztest |
+| `src/gpu.rs` | Dauerlast und Speichertest auf der Grafikkarte (wgpu) |
+| `src/strom.rs` | Watt je Programm, Akkufresser, USB-Messung |
+| `src/start.rs` | Start ohne Nachfrage |
 | `sensor/` | Helfer für CPU-, RAM- und Lüftersensoren |
 
 ## Daten

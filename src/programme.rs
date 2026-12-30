@@ -142,34 +142,49 @@ pub fn zerlegen(s: &str, da: impl Fn(&Path) -> bool) -> Option<(PathBuf, String)
     }
     da(Path::new(&s)).then(|| (PathBuf::from(&s), String::new()))
 }
-fn deinstallieren(p: &Prg, punkt: bool, f: &Fortschritt) -> Erg<bool> {
+/// Was eine (gesammelte) Deinstallation gebracht hat
+#[derive(Default)]
+pub struct Ausgang { weg: Vec<Prg>, offen: Vec<(String, String)> }
+/// Mehrere Programme nacheinander, mit nur einem Wiederherstellungspunkt davor
+fn alle_deinstallieren(v: &[Prg], punkt: bool, f: &Fortschritt) -> Erg<Ausgang> {
+    if punkt { crate::windows_seite::punkt_anlegen(&if v.len() == 1 { format!("Rigly: vor {}", v[0].name) } else { format!("Rigly: vor {} Programmen", v.len()) }, f)?; }
+    let mut a = Ausgang::default();
+    for (i, p) in v.iter().enumerate() {
+        if f.ab() { a.offen.push((p.name.clone(), "nicht mehr gestartet".into())); continue; }
+        // ein Deinstaller nimmt manchmal Zusatzprogramme gleich mit
+        if i > 0 && reg::auf(p.w(), &p.schluessel).is_none() { a.weg.push(p.clone()); continue; }
+        if v.len() > 1 { f.anteil(i as f32 / v.len() as f32); f.biete(Some("Weiter zum nächsten")); }
+        match deinstallieren(p, &if v.len() > 1 { format!("{} von {}: ", i + 1, v.len()) } else { String::new() }, f) {
+            Ok(true) => a.weg.push(p.clone()),
+            Ok(false) => a.offen.push((p.name.clone(), "steht noch in der Programmliste".into())),
+            Err(e) => a.offen.push((p.name.clone(), e)),
+        }
+        f.biete(None);
+    }
+    Ok(a)
+}
+fn deinstallieren(p: &Prg, vor: &str, f: &Fortschritt) -> Erg<bool> {
+    let halt = || f.ab() || f.weiter();
     let (exe, mut args) = zerlegen(&p.befehl, |x| x.is_file()).filter(|(e, _)| e.is_file())
         .ok_or("Der Deinstaller dieses Programms ist nicht mehr da. Du kannst direkt nach Resten suchen.")?;
     if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("msiexec.exe")) {
         // /I öffnet nur „Ändern/Reparieren“, /X deinstalliert
         args = args.replace("/I{", "/X{").replace("/i{", "/X{").replace("/I {", "/X {");
     }
-    if punkt {
-        f.sag("Wiederherstellungspunkt wird angelegt …");
-        if let Err(e) = powershell(&crate::windows_seite::punkt_skript(&format!("Rigly: vor {}", p.name))) {
-            log(&format!("Kein Wiederherstellungspunkt: {e}"));
-        }
-        if f.ab() { return Err("Abgebrochen.".into()); }
-    }
-    f.sag(format!("Der Deinstaller von {} läuft. Bitte dort weiterklicken …", p.name));
+    f.sag(format!("{vor}Der Deinstaller von {} läuft. Bitte dort weiterklicken …", p.name));
     log(&format!("Deinstallation: {} → {} {}", p.name, exe.display(), args));
     use std::os::windows::process::CommandExt;
     let mut k = std::process::Command::new(&exe).raw_arg(&args).spawn().map_err(|e| format!("Deinstaller startet nicht: {e}"))?;
     loop {
         if k.try_wait().map_err(txt)?.is_some() { break; }
-        if f.ab() { return Err("Warten beendet. Der Deinstaller läuft vielleicht noch.".into()); }
+        if halt() { return Err("Warten beendet. Der Deinstaller läuft vielleicht noch.".into()); }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     // Viele Deinstaller starten sich als Kopie neu und melden sich sofort fertig
-    f.sag("Ich warte, bis der Deinstaller fertig ist. Falls du dort abgebrochen hast, klicke auch hier auf Abbrechen.");
+    f.sag(format!("{vor}{} – ich warte, bis der Deinstaller fertig ist. Falls du dort abgebrochen hast, klicke auch hier auf {}.", p.name, if vor.is_empty() { "Abbrechen" } else { "„Weiter zum nächsten“" }));
     for _ in 0..18_000 {
         if reg::auf(p.w(), &p.schluessel).is_none() { return Ok(true); }
-        if f.ab() { break; }
+        if halt() { break; }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     Ok(reg::auf(p.w(), &p.schluessel).is_none())
@@ -307,6 +322,20 @@ pub fn reste(p: &Prg, alle: &[Prg], f: &Fortschritt) -> Erg<Vec<Rest>> {
     }
     Ok(v)
 }
+/// Reste mehrerer Programme in einer Liste, jeder Ort nur einmal
+fn reste_mehrere(v: &[Prg], alle: &[Prg], f: &Fortschritt) -> Erg<Vec<Rest>> {
+    let mut aus: Vec<Rest> = vec![];
+    let ort = |r: &Rest| match &r.was { Was::Datei(p) => norm(p).unwrap_or_default(), Was::Reg(z) => z.anzeige().to_lowercase() };
+    for p in v {
+        for mut r in reste(p, alle, f)? {
+            let o = ort(&r);
+            if aus.iter().any(|a| { let x = ort(a); x == o || o.starts_with(&format!("{x}\\")) }) { continue; }
+            if v.len() > 1 { r.grund = format!("{} · {}", p.name, r.grund); }
+            aus.push(r);
+        }
+    }
+    Ok(aus)
+}
 fn reste_loeschen(v: Vec<Rest>, name: String) -> Erg<String> {
     let regs: Vec<Ziel> = v.iter().filter_map(|r| match &r.was { Was::Reg(z) => Some(z.clone()), _ => None }).collect();
     let dat: Vec<PathBuf> = v.iter().filter_map(|r| match &r.was { Was::Datei(p) => Some(p.clone()), _ => None }).collect();
@@ -372,9 +401,10 @@ pub struct SeiteProgramme {
     sort: (usize, bool),
     pub gewaehlt: Option<String>,
     pub tab: usize,
-    lauf: Option<(Prg, Job<bool>)>,
+    pub wahl: HashSet<String>,
+    lauf: Option<Job<Ausgang>>,
     pub reste: Laden<Vec<Rest>>,
-    pub reste_von: Option<(Prg, bool)>,
+    pub reste_von: Option<(Vec<Prg>, bool)>,
     weg: Option<Job<String>>,
     pub apps: Laden<Vec<Apx>>,
     app_wahl: HashSet<String>,
@@ -400,27 +430,31 @@ impl SeiteProgramme {
             Ok(())
         }));
     }
-    fn suche_reste(&mut self, p: Prg, weg: bool) {
+    fn suche_reste(&mut self, v: Vec<Prg>, weg: bool) {
         self.reste = Default::default();
-        self.reste_von = Some((p.clone(), weg));
-        self.reste.start(move |f| {
-            let alle = liste();
-            reste(&p, &alle, f)
-        });
+        self.reste_von = Some((v.clone(), weg));
+        self.reste.start(move |f| reste_mehrere(&v, &liste(), f));
     }
     pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         self.liste.pruef();
         if self.liste.nie() { self.liste.start(|_| Ok(liste())); }
-        if let Some((p, j)) = &self.lauf {
-            if let Some(r) = j.fertig() {
-                let p = p.clone();
-                self.lauf = None;
-                self.liste.start(|_| Ok(liste()));
-                match r {
-                    Ok(true) => { g.sag(format!("{} ist deinstalliert. Ich suche jetzt nach Resten.", p.name), true); self.suche_reste(p, true); }
-                    Ok(false) => g.sag(format!("{} steht noch in der Programmliste. Falls du abgebrochen hast, ist alles beim Alten.", p.name), false),
-                    Err(e) => g.sag(e, false),
+        if let Some(r) = self.lauf.as_ref().and_then(|j| j.fertig()) {
+            self.lauf = None;
+            self.liste.start(|_| Ok(liste()));
+            match r {
+                Ok(a) => {
+                    let offen = a.offen.iter().map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>().join("\n");
+                    self.wahl.retain(|s| !a.weg.iter().any(|p| &p.schluessel == s));
+                    match a.weg.len() {
+                        0 => g.sag(format!("Nichts deinstalliert.\n{offen}"), false),
+                        n => {
+                            let t = if n == 1 { format!("{} ist deinstalliert.", a.weg[0].name) } else { format!("{n} Programme sind deinstalliert.") };
+                            g.sag(if offen.is_empty() { format!("{t} Ich suche jetzt nach Resten.") } else { format!("{t} Übrig geblieben:\n{offen}") }, offen.is_empty());
+                            self.suche_reste(a.weg, true);
+                        }
+                    }
                 }
+                Err(e) => g.sag(e, false),
             }
         }
         if let Some(r) = self.weg.as_ref().and_then(|j| j.fertig()) {
@@ -435,7 +469,7 @@ impl SeiteProgramme {
         kopf(ui, "Deinstallieren", "Entfernt Programme samt Ordnern und Registry-Einträgen, die der Deinstaller übersieht.");
         reiter(ui, &mut self.tab, &[(0, "Programme"), (1, "Windows-Apps")]);
         if self.tab == 1 { return self.apps_seite(ui, g); }
-        if let Some((_, j)) = &self.lauf {
+        if let Some(j) = &self.lauf {
             karte(ui, |ui| { ui.set_width(ui.available_width()); warten(ui, &j.p); });
         }
         let frei = self.lauf.is_none();
@@ -447,8 +481,14 @@ impl SeiteProgramme {
             leise(ui, format!("{} Programme", v.len()));
             let sel = self.gewaehlt.as_ref().and_then(|s| v.iter().find(|p| &p.schluessel == s)).cloned();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if haupt_an(ui, sel.is_some() && frei, "Deinstallieren").clicked() { self.start(sel.clone().unwrap(), g); }
-                if ui.add_enabled(sel.is_some() && frei, Button::new("Nur Reste suchen")).on_hover_text("Wenn der Deinstaller fehlt oder nicht funktioniert").clicked() { self.suche_reste(sel.clone().unwrap(), false); }
+                if self.wahl.is_empty() {
+                    if haupt_an(ui, sel.is_some() && frei, "Deinstallieren").clicked() { self.start(vec![sel.clone().unwrap()], g); }
+                } else {
+                    let m: Vec<Prg> = self.liste.da.iter().flatten().filter(|p| self.wahl.contains(&p.schluessel)).cloned().collect();
+                    if haupt_an(ui, !m.is_empty() && frei, &format!("{} deinstallieren", m.len())).on_hover_text(m.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n")).clicked() { self.start(m, g); }
+                    if ui.button("Auswahl leeren").clicked() { self.wahl.clear(); }
+                }
+                if ui.add_enabled(sel.is_some() && frei, Button::new("Nur Reste suchen")).on_hover_text("Wenn der Deinstaller fehlt oder nicht funktioniert").clicked() { self.suche_reste(vec![sel.clone().unwrap()], false); }
                 if ui.add_enabled(sel.as_ref().is_some_and(|p| Path::new(&p.ort).is_dir()), Button::new("Ordner öffnen")).clicked() { oeffnen(&sel.unwrap().ort); }
             });
         });
@@ -460,12 +500,13 @@ impl SeiteProgramme {
             if s.1 { o.reverse() } else { o }
         });
         let mut los = None;
-        egui_tabelle(ui, "prg", &[Column::remainder().at_least(260.0).clip(true), Column::initial(190.0).clip(true), Column::initial(90.0), Column::initial(100.0), Column::initial(120.0).clip(true)])
+        egui_tabelle(ui, "prg", &[Column::exact(30.0), Column::remainder().at_least(260.0).clip(true), Column::initial(190.0).clip(true), Column::initial(90.0), Column::initial(100.0), Column::initial(120.0).clip(true)])
             .sense(Sense::click())
-            .header(28.0, |mut h| for (i, t) in ["Name", "Hersteller", "Größe", "Installiert", "Version"].iter().enumerate() { h.col(|ui| sortkopf(ui, t, i, &mut self.sort, i == 2 || i == 3)); })
+            .header(28.0, |mut h| { h.col(|_| {}); for (i, t) in ["Name", "Hersteller", "Größe", "Installiert", "Version"].iter().enumerate() { h.col(|ui| sortkopf(ui, t, i, &mut self.sort, i == 2 || i == 3)); } })
             .body(|b| b.rows(30.0, v.len(), |mut r| {
                 let p = &v[r.index()];
                 r.set_selected(self.gewaehlt.as_ref() == Some(&p.schluessel));
+                r.col(|ui| crate::updates::haken(ui, &mut self.wahl, &p.schluessel, frei && !p.name.starts_with("Rigly")));
                 r.col(|ui| { g.sym.zeigen(ui, &p.icon, &p.name, 22.0); ui.add(Label::new(&p.name).truncate()); });
                 r.col(|ui| { let c = schwach(ui); ui.add(Label::new(RichText::new(&p.firma).color(c)).truncate()); });
                 r.col(|ui| { if p.groesse > 0 { ui.label(gr(p.groesse)); } else { leise(ui, if self.misst.is_some() { "…" } else { "–" }).on_hover_text("Das Programm gibt seine Größe nicht an, und sein Ordner ist nicht eindeutig."); } });
@@ -481,24 +522,24 @@ impl SeiteProgramme {
                 });
             }));
         match los {
-            Some((p, true)) => self.start(p, g),
-            Some((p, false)) => self.suche_reste(p, false),
+            Some((p, true)) => self.start(vec![p], g),
+            Some((p, false)) => self.suche_reste(vec![p], false),
             None => {}
         }
     }
-    fn start(&mut self, p: Prg, g: &mut Gemeinsam) {
-        if p.name.starts_with("Rigly") {
+    fn start(&mut self, v: Vec<Prg>, g: &mut Gemeinsam) {
+        if v.iter().any(|p| p.name.starts_with("Rigly")) {
             return g.sag("Rigly kann sich nicht selbst entfernen, während es läuft. Bitte über die Windows-Einstellungen deinstallieren.", false);
         }
         // Es öffnet sich der eigene Deinstaller des Programms, dort wird noch einmal bestätigt
         let punkt = g.opt.wiederherstellung;
-        let q = p.clone();
-        self.lauf = Some((p, Job::start(move |f| deinstallieren(&q, punkt, f))));
+        self.lauf = Some(Job::start(move |f| alle_deinstallieren(&v, punkt, f)));
     }
     fn reste_seite(&mut self, ui: &mut Ui, _g: &mut Gemeinsam) {
         self.reste.pruef();
         let (p, weg) = self.reste_von.clone().unwrap();
-        kopf(ui, &format!("Reste von {}", p.name), if weg { "Das hat der Deinstaller übrig gelassen." } else { "Diese Ordner und Einträge gehören vermutlich zu diesem Programm." });
+        let name = if p.len() == 1 { p[0].name.clone() } else { format!("{} Programmen", p.len()) };
+        kopf(ui, &format!("Reste von {name}"), if p.len() > 1 { "Das haben die Deinstaller übrig gelassen." } else if weg { "Das hat der Deinstaller übrig gelassen." } else { "Diese Ordner und Einträge gehören vermutlich zu diesem Programm." });
         if !weg { hinweis(ui, MITTEL, "Das Programm ist noch installiert oder steht noch in der Liste. Entferne Reste nur, wenn der normale Deinstaller nicht funktioniert."); }
         if let Some(j) = &self.reste.job { warten(ui, &j.p); }
         if self.weg.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Wird entfernt …"); }); }
@@ -511,7 +552,7 @@ impl SeiteProgramme {
             let an: Vec<Rest> = v.iter().filter(|r| r.an).cloned().collect();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if rot(ui, frei && !an.is_empty(), &format!("{} Reste entfernen", an.len())).clicked() {
-                    let n = p.name.clone();
+                    let n = name.clone();
                     // Auswahl wird hier abgehakt und ist sichtbar; Dateien gehen in den Papierkorb, die Registry wird gesichert
                     self.weg = Some(Job::start(move |_| reste_loeschen(an, n)));
                 }
@@ -621,6 +662,22 @@ mod tests {
         assert!(fremd(Path::new(r"C:\Program Files\Foo"), &ich, &alle), "gemeinsamer Herstellerordner bleibt");
         assert!(!fremd(Path::new(r"C:\Program Files\Foo\Editor"), &ich, &alle));
         assert!(fremd(Path::new(r"C:\ProgramData\Foo Viewer"), &ich, &alle));
+    }
+    #[test]
+    fn mehrere_auf_einmal() {
+        // zwei Testprogramme: eines entfernt seinen Eintrag, das andere nicht
+        let k = |n: &str| format!(r"{UNINST}\{n}");
+        for n in ["RiglyMehrA", "RiglyMehrB"] { windows_registry::CURRENT_USER.create(k(n)).unwrap().set_string("DisplayName", n).unwrap(); }
+        let cmd = sys32("cmd.exe").display().to_string();
+        let p = |n: &str, a: &str| Prg { name: n.into(), schluessel: k(n), befehl: format!("\"{cmd}\" {a}"), ..Default::default() };
+        let v = [p("RiglyMehrA", &format!(r#"/c reg delete "HKCU\{}" /f"#, k("RiglyMehrA"))), p("RiglyMehrB", "/c exit 0"), Prg { name: "RiglyMehrC".into(), schluessel: k("RiglyMehrA"), ..Default::default() }];
+        let f = Fortschritt::neu();
+        let f2 = f.clone();
+        std::thread::spawn(move || for _ in 0..200 { std::thread::sleep(std::time::Duration::from_millis(100)); if sperre(&f2.text).contains("RiglyMehrB – ich warte") { if let Some(k) = sperre(&f2.knopf).as_mut() { k.1 = true; } } });
+        let a = alle_deinstallieren(&v, false, &f).unwrap();
+        assert_eq!(a.weg.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["RiglyMehrA", "RiglyMehrC"]);
+        assert_eq!(a.offen.len(), 1);
+        windows_registry::CURRENT_USER.remove_tree(k("RiglyMehrB")).unwrap();
     }
     #[test]
     fn restsuche_echt() {

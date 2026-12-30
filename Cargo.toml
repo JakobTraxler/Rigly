@@ -1,6 +1,6 @@
 [package]
 name = "rigly"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Rigly – Wartungswerkzeug für Windows"
 
@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wgpu"] }
 wgpu = { version = "*", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
+pollster = "1"
 egui_extras = { version = "0.38", default-features = false }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "network"] }
 windows-registry = "0.101"
@@ -24,7 +25,7 @@ windows = { version = "0.101", features = [
  "Win32_Foundation","Win32_Globalization","Win32_Security","Win32_Storage_FileSystem","Win32_System_Com","Win32_System_IO","Win32_System_Ioctl","Win32_System_Threading",
  "Win32_System_ProcessStatus","Win32_System_Performance","Win32_System_Power","Win32_System_Registry","Win32_System_LibraryLoader",
  "Win32_System_Diagnostics_Etw","Win32_System_SystemInformation","Win32_System_Memory","Win32_UI_Shell","Win32_UI_WindowsAndMessaging",
- "Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock","Win32_Devices_DeviceAndDriverInstallation","Win32_System_Time","Win32_System_Environment","Win32_Graphics_Gdi","Win32_Graphics_Dxgi","Win32_Graphics_Dxgi_Common" ] }
+ "Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock","Win32_Devices_DeviceAndDriverInstallation","Win32_Devices_Properties","Win32_System_Time","Win32_System_Environment","Win32_Graphics_Gdi","Win32_Graphics_Dxgi","Win32_Graphics_Dxgi_Common" ] }
 
 [build-dependencies]
 winresource = "0.1"

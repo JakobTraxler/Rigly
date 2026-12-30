@@ -63,22 +63,26 @@ impl PdhGpu {
     pub fn neu() -> Self {
         Self(Pdh::neu(r"\GPU Engine(*)\Utilization Percentage"))
     }
-    pub fn lesen(&mut self) -> (HashMap<u32, f32>, HashMap<String, f32>) {
+    pub fn lesen(&mut self) -> GpuTeile {
         gpu_aufteilen(&self.0.lesen())
     }
 }
-fn gpu_aufteilen(v: &[(String, f64)]) -> (HashMap<u32, f32>, HashMap<String, f32>) {
+/// Last je Prozess, je Karte und je Prozess auf einer bestimmten Karte
+pub type GpuTeile = (HashMap<u32, f32>, HashMap<String, f32>, HashMap<(u32, String), f32>);
+fn gpu_aufteilen(v: &[(String, f64)]) -> GpuTeile {
     // Instanz: pid_1234_luid_0x0_0xABC_phys_0_eng_3_engtype_3D. Es zählt die am stärksten belastete Einheit.
-    let (mut p, mut k): (HashMap<(u32, String), f64>, HashMap<(String, String), f64>) = Default::default();
+    let (mut p, mut k): (HashMap<(u32, String, String), f64>, HashMap<(String, String), f64>) = Default::default();
     for (n, w) in v {
         let Some(r) = n.strip_prefix("pid_") else { continue };
         let Some((pid, rest)) = r.split_once("_luid_") else { continue };
         let Some((luid, eng)) = rest.split_once("_phys_") else { continue };
-        *p.entry((pid.parse().unwrap_or(0), format!("{luid}{eng}"))).or_default() += w;
+        *p.entry((pid.parse().unwrap_or(0), luid.to_lowercase(), eng.to_string())).or_default() += w;
         *k.entry((luid.to_lowercase(), eng.to_string())).or_default() += w;
     }
-    let (mut a, mut b): (HashMap<u32, f32>, HashMap<String, f32>) = Default::default();
-    for ((pid, _), w) in p {
+    let (mut a, mut b, mut c): GpuTeile = Default::default();
+    for ((pid, l, _), w) in p {
+        let e = c.entry((pid, l)).or_default();
+        *e = e.max(w.min(100.0) as f32);
         let e = a.entry(pid).or_default();
         *e = e.max(w.min(100.0) as f32);
     }
@@ -86,7 +90,7 @@ fn gpu_aufteilen(v: &[(String, f64)]) -> (HashMap<u32, f32>, HashMap<String, f32
         let e = b.entry(l).or_default();
         *e = e.max(w.min(100.0) as f32);
     }
-    (a, b)
+    (a, b, c)
 }
 /// CPU-Last wie im Windows-Taskmanager (berücksichtigt den Takt); ältere Windows-Versionen kennen nur „Processor Time“.
 pub struct CpuLast(Pdh, Pdh, (u64, u64));
@@ -152,7 +156,9 @@ struct Nvml {
     takt: unsafe extern "C" fn(Dev, u32, *mut u32) -> u32,
     fan: unsafe extern "C" fn(Dev, *mut u32) -> u32,
     mem: unsafe extern "C" fn(Dev, *mut Speicher) -> u32,
+    ende: unsafe extern "C" fn() -> u32,
 }
+impl Drop for Nvml { fn drop(&mut self) { unsafe { (self.ende)(); } } }
 impl Nvml {
     fn laden() -> Option<Self> {
         use windows::Win32::System::LibraryLoader::*;
@@ -177,7 +183,7 @@ impl Nvml {
                 }
             }
             Some(Self { karten, temp: f!("nvmlDeviceGetTemperature"), last: f!("nvmlDeviceGetUtilizationRates"), watt: f!("nvmlDeviceGetPowerUsage"),
-                takt: f!("nvmlDeviceGetClockInfo"), fan: f!("nvmlDeviceGetFanSpeed"), mem: f!("nvmlDeviceGetMemoryInfo") })
+                takt: f!("nvmlDeviceGetClockInfo"), fan: f!("nvmlDeviceGetFanSpeed"), mem: f!("nvmlDeviceGetMemoryInfo"), ende: f!("nvmlShutdown") })
         }
     }
 }
@@ -252,16 +258,37 @@ pub struct GpuMesser {
     versucht: bool,
     karten: Vec<Karte>,
     n: u32,
+    merk: Vec<Gpu>,
+    seit: u32,
 }
 impl GpuMesser {
     pub fn neu() -> Self {
-        Self { nv: None, versucht: false, karten: vec![], n: 0 }
+        Self { nv: None, versucht: false, karten: vec![], n: 0, merk: vec![], seit: 0 }
     }
     pub fn lesen(&mut self, luids: &HashMap<String, f32>) -> Vec<Gpu> {
         if self.karten.is_empty() && self.n % 30 == 0 { self.karten = karten(); }
         self.n += 1;
-        // Im Akkubetrieb bleibt die NVIDIA-Schnittstelle zu, damit die Karte schlafen kann
-        let wach = netzbetrieb() || GPU_ANSEHEN.load(Relaxed);
+        // Im Akkubetrieb darf Rigly die Karte nicht selbst wach halten: schläft sie, wird sie in Ruhe gelassen;
+        // ist sie ohnehin wach, liest Rigly nur alle 25 Sekunden, dazwischen kann sie einschlafen.
+        let netz = netzbetrieb();
+        let lage = if netz { Some(true) } else { nvidia_wach() };
+        if !netz {
+            self.seit += 1;
+            let lesen = lage != Some(false) && (self.merk.is_empty() || self.seit >= 25) && (lage == Some(true) || GPU_ANSEHEN.load(Relaxed));
+            if !lesen {
+                self.nv = None;
+                self.versucht = false;
+                return self.karten.iter().map(|k| {
+                    let mut g = self.merk.iter().find(|m| m.name == k.name).cloned().unwrap_or(Gpu { name: k.name.clone(), nvidia: k.nvidia, ..Default::default() });
+                    g.last = luids.get(&k.schluessel).copied().unwrap_or(0.0);
+                    if k.nvidia { if lage == Some(false) { g = Gpu { name: k.name.clone(), nvidia: true, schlaf: true, last: g.last, ..Default::default() }; } g.schlaf = lage != Some(true); }
+                    else { g.temp = temp_windows(k.luid); }
+                    g
+                }).collect();
+            }
+            self.seit = 0;
+        }
+        let wach = true;
         if wach && !self.versucht {
             self.versucht = true;
             self.nv = Nvml::laden();
@@ -281,6 +308,7 @@ impl GpuMesser {
             if let Some(n) = self.nv.as_ref().filter(|n| wach && !n.karten.is_empty()) { g.name = n.karten[0].1.clone(); g.nvidia = true; n.ergaenzen(0, &mut g); }
             v.push(g);
         }
+        if netz { self.merk.clear(); self.seit = 25; } else { self.merk = v.clone(); self.nv = None; self.versucht = false; }
         v
     }
 }
@@ -435,6 +463,56 @@ pub fn ssds() -> Vec<Ssd> {
             }
         }
         v.push(s);
+    }
+    v
+}
+/// Ist die NVIDIA-Karte gerade eingeschaltet? Fragt nur den Gerätemanager und weckt sie nicht. None = unbekannt oder keine da.
+pub fn nvidia_wach() -> Option<bool> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+    let klasse = windows::core::GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
+    unsafe {
+        let set = SetupDiGetClassDevsW(Some(&klasse), PCWSTR::null(), None, DIGCF_PRESENT).ok()?;
+        let mut r = None;
+        for i in 0..16 {
+            let mut d = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if SetupDiEnumDeviceInfo(set, i, &mut d).is_err() { break; }
+            let mut n = [0u16; 400];
+            if SetupDiGetDeviceInstanceIdW(set, &d, Some(&mut n), None).is_err() || !String::from_utf16_lossy(&n).to_uppercase().contains("VEN_10DE") { continue; }
+            // CM_POWER_DATA: Größe, zuletzt gemeldeter Zustand (1 = D0 eingeschaltet, 4 = D3 schläft)
+            let mut b = [0u8; 64];
+            if SetupDiGetDeviceRegistryPropertyW(set, &d, SPDRP_DEVICE_POWER_DATA, None, Some(&mut b), None).is_ok() { match u32le(&b, 4) { 1 => r = Some(true), 2..=4 => { r.get_or_insert(false); } _ => {} } }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(set);
+        r
+    }
+}
+/// Angesteckte USB-Geräte (Kennung, Name) ohne Verteiler und Unterfunktionen
+pub fn usb_geraete() -> Vec<(String, String)> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+    let mut v = vec![];
+    let e = weit("USB");
+    unsafe {
+        let Ok(set) = SetupDiGetClassDevsW(None, PCWSTR(e.as_ptr()), None, DIGCF_PRESENT | DIGCF_ALLCLASSES) else { return v };
+        for i in 0..200 {
+            let mut d = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if SetupDiEnumDeviceInfo(set, i, &mut d).is_err() { break; }
+            let mut n = [0u16; 400];
+            if SetupDiGetDeviceInstanceIdW(set, &d, Some(&mut n), None).is_err() { continue; }
+            let text = |b: &[u16]| String::from_utf16_lossy(b.split(|x| *x == 0).next().unwrap_or(&[])).trim().to_string();
+            let id = text(&n);
+            if id.to_uppercase().contains("ROOT_HUB") || id.to_uppercase().contains("&MI_") { continue; }
+            // Name, den das Gerät selbst nennt („Galaxy S24“), sonst der aus Windows
+            let mut b = [0u8; 512];
+            let mut art = Default::default();
+            let k = windows::Win32::Foundation::DEVPROPKEY { fmtid: windows::core::GUID::from_u128(0x540b947e_8b40_45bc_a8a2_6a0b894cbda2), pid: 4 };
+            let mut name = String::new();
+            let w = |b: &[u8]| text(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>());
+            if SetupDiGetDevicePropertyW(set, &d, &k, &mut art, Some(&mut b), None, 0).is_ok() { name = w(&b); }
+            for p in [SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC] { if name.is_empty() { b = [0; 512]; if SetupDiGetDeviceRegistryPropertyW(set, &d, p, None, Some(&mut b), None).is_ok() { name = w(&b); } } }
+            if name.to_lowercase().contains("hub") { continue; }
+            v.push((id, name));
+        }
+        let _ = SetupDiDestroyDeviceInfoList(set);
     }
     v
 }
@@ -603,7 +681,8 @@ mod tests {
     fn gpu_instanzen() {
         let v = vec![("pid_5_luid_0x0_0xA_phys_0_eng_0_engtype_3D".to_string(), 30.0), ("pid_6_luid_0x0_0xA_phys_0_eng_0_engtype_3D".to_string(), 20.0),
             ("pid_5_luid_0x0_0xA_phys_0_eng_1_engtype_Copy".to_string(), 5.0), ("kaputt".to_string(), 1.0)];
-        let (p, k) = gpu_aufteilen(&v);
+        let (p, k, j) = gpu_aufteilen(&v);
+        assert_eq!(j[&(6, "0x0_0xa".to_string())], 20.0);
         assert_eq!((p[&5], p[&6]), (30.0, 20.0));
         assert_eq!(k["0x0_0xa"], 50.0);
     }

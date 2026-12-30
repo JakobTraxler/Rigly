@@ -269,6 +269,7 @@ pub fn warten(ui: &mut Ui, p: &crate::util::Fortschritt) {
         if ui.button("Abbrechen").clicked() {
             p.stopp.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if let Some((t, an)) = crate::util::sperre(&p.knopf).as_mut() { if ui.add_enabled(!*an, Button::new(fett(t.as_str(), 14.0))).clicked() { *an = true; } }
     });
     let a = *crate::util::sperre(&p.anteil);
     if let Some(a) = a {
