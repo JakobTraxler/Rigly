@@ -25,12 +25,12 @@ fn daten_roh() -> Daten {
         gpus: vec![Gpu { name: "Intel UHD Graphics".into(), last: 12.0, temp: None, ..Default::default() }, Gpu { nvidia: true, name: "NVIDIA GeForce RTX 5060 Laptop GPU".into(), last: 34.0, temp: Some(51.0), watt: Some(32.5), takt: Some(1755), luefter: None, vram: Some((2300 << 20, 8 << 30)), ..Default::default() }],
         akku: Some(Akku { prozent: 82.0, netz: true, watt: Some(38.4), volt: Some(16.9), neu_wh: 70.0, jetzt_wh: 64.8, zyklen: Some(112) }),
         ssds: vec![Ssd { name: "Beispiel-SSD 1 TB".into(), groesse: 1_024_000_000_000, art: "NVMe".into(), temp: Some(43.0), gesund: Some(97.0), geschrieben: Some(14_200_000_000_000), gelesen: Some(19_800_000_000_000), stunden: Some(1840), starts: Some(612), fehler: Some(0), ..Default::default() }],
-        volumen: vec![Volumen { pfad: r"C:\".into(), name: "Windows".into(), ges: 1_000_000_000_000, frei: 78_000_000_000 }],
+        volumen: vec![Volumen { pfad: r"C:\".into(), name: "Windows".into(), ges: 1_022_000_000_000, frei: 365_000_000_000 }, Volumen { pfad: r"D:\".into(), name: "Daten".into(), ges: 499_000_000_000, frei: 47_000_000_000 }],
         netze: vec![Netz { name: "WLAN".into(), rein: 2_400_000.0, raus: 310_000.0, summe_rein: 18_300_000_000, summe_raus: 2_100_000_000 }],
         prozesse: vec![p(8120, "Bambu Studio.exe", "Halter_v3 – BambuStudio", 0.0, 1480, 0, 0.0, true), p(5216, "chrome.exe", "Onshape – Google Chrome", 7.8, 1920, 420_000, 18.0, false), Proz { eltern: 5216, ..p(5300, "chrome.exe", "", 1.1, 640, 0, 2.0, false) }, Proz { eltern: 5216, ..p(5340, "chrome.exe", "", 0.4, 310, 0, 0.0, false) }, p(9004, "Chiply.exe", "Chiply", 4.1, 310, 0, 9.0, false),
             p(3320, "Lightroom.exe", "Lightroom", 6.2, 3260, 18_400_000, 12.0, false), p(1520, "dwm.exe", "", 1.6, 190, 0, 6.0, false), p(7012, "Quittly.exe", "Quittly", 0.3, 240, 0, 0.0, false), p(2210, "explorer.exe", "Downloads", 0.5, 260, 90_000, 1.0, false),
             p(6400, "OneDrive.exe", "", 0.9, 180, 1_200_000, 0.0, false), p(1100, "svchost.exe", "", 0.4, 95, 12_000, 0.0, false), p(1188, "svchost.exe", "", 0.1, 48, 0, 0.0, false), p(4410, "Discord.exe", "Discord", 1.2, 520, 30_000, 2.0, false), p(4, "System", "", 0.7, 4, 240_000, 0.0, false), p(1890, "MsMpEng.exe", "", 0.8, 310, 600_000, 0.0, false), p(7740, "Spotify.exe", "Spotify", 0.6, 380, 0, 1.0, false), p(5588, "Pickly.exe", "Pickly", 0.2, 210, 0, 0.0, false)],
-        v: Verlauf { cpu: w(120, 24.0, 16.0, 0.0), ram: w(120, 45.0, 2.0, 1.0), cpu_temp: w(120, 57.0, 5.0, 0.5), gpus: vec![(w(120, 14.0, 9.0, 1.0), Default::default()), (w(120, 32.0, 14.0, 2.0), w(120, 50.0, 3.0, 2.4))], rein: w(120, 1_800_000.0, 1_400_000.0, 1.0), raus: w(120, 300_000.0, 200_000.0, 3.0), laden: w(120, 38.0, 1.0, 1.2), verbrauch: w(120, 46.0, 9.0, 0.3), eingang: w(120, 84.0, 9.5, 0.3) },
+        v: Verlauf { cpu: w(120, 24.0, 16.0, 0.0), io: w(120, 2.4e7, 1.8e7, 0.7), prog_watt: w(120, 24.0, 9.0, 1.7), ram: w(120, 45.0, 2.0, 1.0), cpu_temp: w(120, 57.0, 5.0, 0.5), gpus: vec![(w(120, 14.0, 9.0, 1.0), Default::default()), (w(120, 32.0, 14.0, 2.0), w(120, 50.0, 3.0, 2.4))], rein: w(120, 1_800_000.0, 1_400_000.0, 1.0), raus: w(120, 300_000.0, 200_000.0, 3.0), laden: w(120, 38.0, 1.0, 1.2), verbrauch: w(120, 46.0, 9.0, 0.3), eingang: w(120, 84.0, 9.5, 0.3) },
         ..Default::default()
     }
 }
@@ -56,18 +56,63 @@ pub fn mehr(a: &mut App) {
     a.au.dop.da = Some((vec![Gruppe { groesse: 184_000_000, dateien: vec![d(r"D:\Projekte\Halter\Halter_v3.step"), { let mut x = d(r"D:\Projekte\Alt\Halter_v3 - Kopie.step"); x.1 = true; x }] }, Gruppe { groesse: 42_000_000, dateien: vec![d(r"D:\Projekte\Bilder\Werkstatt.arw"), d(r"D:\Projekte\Sortiert\Werkstatt.arw"), d(r"D:\Projekte\Sortiert\Neu\Werkstatt.arw")] }], 12));
     let h = |g: &str, z: &[(&str, &str)]| Hw { g: g.into(), z: z.iter().map(|x| (x.0.into(), x.1.into())).collect() };
     a.wi.hw.da = Some(vec![h("Windows", &[("Version", "Microsoft Windows 11 Pro 25H2"), ("Build", "26200")]), h("Gerät", &[("Modell", "Beispiel Laptop"), ("BIOS", "1.14, 2026-09-02"), ("Secure Boot", "an")]), h("Prozessor", &[("Modell", "Beispiel-Prozessor"), ("Kerne", "8 Kerne, 16 Threads"), ("Grundtakt", "2600 MHz")]), h("Arbeitsspeicher", &[("Modul 1", "16 GB DDR5, 5600 MT/s"), ("Modul 2", "16 GB DDR5, 5600 MT/s")]), h("Grafik", &[("NVIDIA GeForce RTX 5060 Laptop GPU", "Treiber vom 2026-12-09, 2560 x 1600 @ 165 Hz")])]);
-    a.wi.plan.da = Some(vec![Plan { id: "a".into(), name: "Ausbalanciert".into(), an: true }, Plan { id: "b".into(), name: "Höchstleistung".into(), an: false }, Plan { id: "c".into(), name: "Energiesparmodus".into(), an: false }]);
+    a.wi.modus.da = Some(1);
+    a.wi.hersteller = Some(("Beispiel Laptop 16".into(), Some("Lenovo Vantage")));
     a.wi.erg.da = Some(vec![]);
     a.g.zahl_updates = Some(4);
     for (i, n) in ["notepad.exe", "regedit.exe", "explorer.exe"].iter().enumerate() { if let Some(b) = crate::icons::laden(&crate::util::windir().join(n).display().to_string()) { a.g.sym.setzen(&format!("demo{i}"), b); } }
     if let Some(v) = &mut a.pr.liste.da { for (i, p) in v.iter_mut().enumerate() { p.icon = format!("demo{}", i % 4); } }
     if std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { a.ub.bearbeiten = true; }
-    a.te.demo();
+    speicher(a);
     a.pr.wahl = ["Revo Uninstaller", "Spotify", "Audacity"].iter().map(|x| x.to_string()).collect();
     a.g.opt.ausgeblendet = vec![("Discord.Discord".into(), "Discord".into())];
     let w = |a: &str, w: &str, g: &str| crate::strom::Wach { art: a.into(), wer: w.into(), grund: g.into() };
     let gp = |n: &str, mb, last| crate::strom::GpuProz { name: n.into(), exe: format!(r"C:\Programme\{n}"), mb, last };
     a.wi.fress.da = Some(crate::strom::Fresser { karte: Some(true), sperren: vec![w("Bildschirm bleibt an", "chrome.exe", "Video Wake Lock")], gpu: vec![gp("chrome.exe", 412.0, 18.0), gp("Chiply.exe", 260.0, 9.0), gp("Discord.exe", 96.0, 0.0)] });
+}
+fn speicher(a: &mut App) {
+    use crate::aufraeumen::*;
+    let k = |p: String, mb: u64, v: Vec<Knoten>| Knoten { name: std::path::Path::new(&p).file_name().unwrap_or(std::ffi::OsStr::new(&p)).to_string_lossy().into(), pfad: p.into(), groesse: mb << 20, zahl: mb as usize / 9, kinder: v };
+    let (w, u) = (windir().display().to_string(), env("USERPROFILE").display().to_string());
+    let pf = env("ProgramFiles").display().to_string();
+    let nutzer = k(u.clone(), 318_000, vec![k(format!(r"{u}\Pictures"), 136_000, vec![]), k(format!(r"{u}\Videos"), 88_000, vec![]), k(format!(r"{u}\AppData"), 64_000, vec![]), k(format!(r"{u}\Downloads"), 17_400, vec![]), k(format!(r"{u}\Documents"), 12_300, vec![])]);
+    let b = k(r"C:\".into(), 610_000, vec![nutzer, k(pf.clone(), 164_000, vec![k(format!(r"{pf}\Adobe"), 40_000, vec![]), k(format!(r"{pf}\Bambu Studio"), 9_000, vec![])]), k(w.clone(), 76_000, vec![k(format!(r"{w}\Temp"), 6_900, vec![])]), k(r"C:\ProgramData".into(), 21_000, vec![]), k(r"C:\Werkstatt".into(), 14_000, vec![]), k(r"C:\$Recycle.Bin".into(), 1_500, vec![])]);
+    let d = k(r"D:\".into(), 420_000, vec![k(r"D:\Projekte".into(), 300_000, vec![])]);
+    a.au.lw = r"C:\".into();
+    a.au.karten = [(r"C:\".to_string(), Karte { baum: b, gross: vec![], gesperrt: 3 }), (r"D:\".to_string(), Karte { baum: d, gross: vec![], gesperrt: 0 })].into();
+    use crate::platten::*;
+    let t = |nr, b: &str, ab: u64, gb: f64, fs: &str, n: &str, frei: f64, art: &str| Teil { nr, buchstabe: (!b.is_empty()).then(|| b.into()), ab: ab * 1_000_000_000 + 1_048_576, groesse: (gb * 1e9) as u64, fs: Some(fs.into()), name: Some(n.into()), frei: Some((frei * 1e9) as u64), art: Some(art.into()), system: b == "C" };
+    let p = |nr, n: &str, gb: f64, bus: &str, m: &str, w, stil: &str, teile| Platte { nr, name: Some(n.into()), groesse: (gb * 1e9) as u64, bus: Some(bus.into()), medium: Some(m.into()), stil: Some(stil.into()), zustand: Some("Healthy".into()), wechsel: w, teile, ..Default::default() };
+    a.pl.v.da = Some(vec![p(10, "Beispiel NVMe 1 TB", 1024.0, "NVMe", "SSD", false, "GPT", vec![t(1, "", 0, 0.3, "FAT32", "", 0.1, "System"), t(2, "C", 1, 1022.0, "NTFS", "Windows", 365.0, "Basic")]), p(11, "Beispiel NVMe 500 GB", 500.0, "NVMe", "SSD", false, "GPT", vec![t(1, "D", 0, 499.9, "NTFS", "Daten", 47.0, "Basic")]), p(12, "Externe Festplatte", 2000.0, "USB", "HDD", false, "GPT", vec![t(1, "E", 0, 1999.0, "NTFS", "Archiv", 800.0, "Basic")]), p(13, "USB-Stick", 64.0, "USB", "", true, "MBR", vec![t(1, "G", 0, 48.0, "FAT32", "STICK", 35.6, "FAT32")])]);
+    a.pl.wahl = Some(13);
+    a.up.start.da = Some([("onedrive.exe", 1.3, 31.0), (r"c:\program files\alt\tool.exe", 3.8, 142.0), ("updater.exe", 0.7, 2.1), ("securityhealthsystray.exe", 0.1, 0.2)].iter().map(|x| crate::updates::Startwert { exe: x.0.into(), cpu: x.1, mb: x.2 }).collect());
+    let g = |n: &str, k: &str, f: &str, v: &str, d: &str, c| crate::treiber::Geraet { id: n.into(), name: Some(n.into()), klasse: Some(k.into()), firma: Some(f.into()), version: Some(v.into()), datum: Some(d.into()), inf: Some("oem1.inf".into()), code: c };
+    a.up.ger.da = Some(vec![g("Bluetooth-Adapter", "Bluetooth", "Beispiel", "22.40", "2025-02-03", 10), g("NVIDIA GeForce RTX 5060 Laptop GPU", "Display", "NVIDIA", "32.0.15", "2026-12-09", 0), g("Intel(R) Graphics", "Display", "Intel", "32.0.101", "2026-11-21", 0), g("Realtek(R) Audio", "MEDIA", "Realtek", "6.0.9", "2026-08-01", 0), g("Intel(R) Wi-Fi 6E AX211", "Net", "Intel", "23.1", "2026-09-10", 0), g("USB-SERIAL CH340", "Ports", "wch.cn", "3.9", "2024-02-01", 0), g("NVMe-Controller", "SCSIAdapter", "Beispiel", "4.1", "2025-05-05", 0), g("Chipsatz", "System", "Intel", "10.1", "2025-05-05", 0)]);
+    a.up.ansicht.auf.insert(crate::treiber::Gr::Grafik);
+    a.pr.apps.da = Some(["WhatsApp", "Spotify", "Clipchamp", "Xbox", "Rechner"].iter().map(|n| Apx { name: format!("X.{n}"), voll: n.to_string(), version: "2.2587.10".into(), ..Default::default() }).collect());
+    *sperre(&a.pr.app_gr) = [("WhatsApp", 612, 2900), ("Spotify", 380, 1100), ("Clipchamp", 210, 0), ("Xbox", 145, 12)].iter().map(|x| (x.0.to_string(), ((x.1 as u64) << 20, (x.2 as u64) << 20))).collect();
+}
+/// Zustände, die man sonst nur durch Klicken sieht
+fn ansicht(a: &mut App, n: u8) {
+    use crate::{assistent::*, programme::*, reg::*};
+    a.pl.demo_zu();
+    a.lv.tab = (n > 0) as usize; a.lv.was = (n as usize).saturating_sub(1).min(4);
+    a.up.tab = [0, 2, 1, 0, 0, 0][n.min(5) as usize];
+    a.te.demo(n == 1);
+    a.pr.tab = (n == 5) as usize;
+    a.au.ansicht = [0, 1, 0, 2, 3, 0][n.min(5) as usize];
+    a.au.liste = n == 2;
+    if n == 1 && a.seite == Platten { a.pl.demo_dialog(); }
+    if (1..5).contains(&n) && a.pr.ass.is_none() {
+        let p = a.pr.liste.da.as_ref().unwrap().iter().find(|p| p.name == "Spotify").unwrap().clone();
+        let r = |w, pf: &str, wert: Option<&str>, s, z| Rest { was: Was::Reg(Ziel { w, pfad: pf.into(), wert: wert.map(|x| x.into()) }), sicher: s, an: s, groesse: 0, zahl: z, grund: "Name passt zum Programm".into() };
+        let d = |p: &str, mb: u64, s, z| Rest { was: Was::Datei(p.into()), sicher: s, an: s, groesse: mb << 20, zahl: z, grund: "Name passt zum Programm".into() };
+        let v = vec![r(Wurzel::Hkcu, r"SOFTWARE\Spotify", None, true, 9), r(Wurzel::Hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", Some("Spotify"), true, 1), r(Wurzel::Hkcu, r"SOFTWARE\Microsoft\Internet Explorer\Low Rights\Spotify", None, false, 1), r(Wurzel::Hklm, r"SOFTWARE\Classes\spotify", None, true, 3), d(r"C:\Users\Beispiel\AppData\Roaming\Spotify", 1126, true, 240), d(r"C:\Users\Beispiel\AppData\Local\Spotify", 96, true, 28), d(r"C:\Users\Beispiel\Documents\Spotify", 4, false, 3)];
+        let ass = Assistent::demo(vec![p], n as usize, v);
+        *sperre(&ass.stand) = Suchstand { ort: r"HKCU\SOFTWARE".into(), reg: 4, ordner: 3, dateien: 271, groesse: 1_285_000_000, zuletzt: vec![(true, r"HKCU\SOFTWARE\Spotify".into(), "9 Einträge".into()), (false, r"C:\Users\Beispiel\AppData\Roaming\Spotify".into(), "1,1 GB".into())] };
+        a.pr.ass = Some(ass);
+    }
+    if n == 6 && a.jagd.is_none() { a.jagd = Some(crate::jagd::Jagd::demo(crate::jagd::Beute { titel: "Spotify".into(), exe: r"C:\x.exe".into(), art: crate::jagd::Art::Programm("Spotify".into()), rahmen: (0, 0, 1, 1) })); }
 }
 #[derive(Default)]
 pub struct Foto { n: usize, warte: usize, fertig: bool, bild: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<ColorImage>>>> }
@@ -89,7 +134,7 @@ pub fn foto(a: &mut App, ctx: &Context) {
     }
     let (s, d) = (a.foto.n / 2, a.foto.n % 2);
     a.seite = alle[s].0;
-    if let Ok(t) = std::env::var("RIGLY_GL") { if let Ok(n) = t.parse::<u8>() { a.te.demo_tab(n); } }
+    ansicht(a, std::env::var("RIGLY_SICHT").ok().and_then(|t| t.parse().ok()).unwrap_or(0));
     thema(ctx, 1 + d as u8);
     a.foto.warte += 1;
     if a.foto.warte == 6 { let z = a.foto.bild.clone(); ctx.request_screenshot(move |b| *sperre(&z) = Some(b)); }

@@ -73,7 +73,11 @@ pub fn erlaubt(z: &Ziel) -> bool {
         }
         _ if rest[0] == "classes" => {
             let r = rest.join("\\");
+            // eigene Dateityp- und Link-Namen eines Programms, nie Dateiendungen oder Sammelschlüssel
+            const SAMMEL: &[&str] = &["clsid", "interface", "typelib", "appid", "applications", "directory", "folder", "drive", "file", "protocols", "network", "allfilesystemobjects", "unknown", "desktopbackground", "localsettings", "local settings", "http", "https", "mailto", "activatableclasses", "extensions", "component categories", "installer", "mime", "packagedcom", "wow6432node", "exefile", "lnkfile", "batfile", "cmdfile", "comfile", "regfile", "txtfile", "htmlfile", "shell"];
             r.strip_prefix(r"classes\clsid\").is_some_and(|x| x.starts_with('{') && !x.contains('\\'))
+                || r.strip_prefix(r"classes\applications\").is_some_and(|x| x.ends_with(".exe") && !x.contains('\\'))
+                || rest.len() == 2 && rest[1].chars().count() >= 4 && rest[1].starts_with(|c: char| c.is_alphanumeric()) && !SAMMEL.contains(&rest[1]) && !rest[1].starts_with("microsoft") && !rest[1].starts_with("windows")
         }
         _ => rest[0] != "policies" && rest[0] != "clients",
     }
@@ -148,10 +152,10 @@ mod tests {
     fn schutz() {
         for p in ["", "Software", r"Software\Microsoft", r"Software\Classes", r"Software\Wow6432Node", r"Software\WOW6432Node\Microsoft", r"Software\Microsoft\Windows\CurrentVersion\Run",
             r"Software\Microsoft\Windows\CurrentVersion\Uninstall", r"Software\Microsoft\Windows\CurrentVersion\Uninstall\", r"System\CurrentControlSet\Services", r"System\CurrentControlSet",
-            r"Software\Classes\CLSID", r"Software\Policies\X", r"\Software\Foo", r"Software\\Foo", r"SAM\x"] {
+            r"Software\Classes\CLSID", r"Software\Classes\.txt", r"Software\Classes\*", r"Software\Classes\Directory", r"Software\Classes\txtfile", r"Software\Classes\Applications", r"Software\Classes\Foo\shell", r"Software\Policies\X", r"\Software\Foo", r"Software\\Foo", r"SAM\x"] {
             assert!(!erlaubt(&z(p)), "{p}");
         }
-        for p in [r"Software\Foo", r"Software\Foo\Bar", r"SOFTWARE\WOW6432Node\Foo", r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{1}", r"SYSTEM\CurrentControlSet\Services\foo", r"Software\Classes\CLSID\{abc}"] {
+        for p in [r"Software\Foo", r"Software\Foo\Bar", r"SOFTWARE\WOW6432Node\Foo", r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{1}", r"SYSTEM\CurrentControlSet\Services\foo", r"Software\Classes\CLSID\{abc}", r"Software\Classes\spotify", r"Software\Classes\Applications\foo.exe"] {
             assert!(erlaubt(&z(p)), "{p}");
         }
     }

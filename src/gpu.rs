@@ -72,7 +72,8 @@ fn pruefen(@builtin(global_invocation_id) id: vec3<u32>) {
 }";
 
 #[derive(Default)]
-pub struct Stand { pub stopp: AtomicBool, pub runden: AtomicU64, pub fehler: AtomicU64, pub bereit: AtomicBool }
+pub struct Stand { pub stopp: AtomicBool, pub runden: AtomicU64, pub fehler: AtomicU64, /// gerechnete Schleifendurchläufe
+    pub arbeit: AtomicU64, pub bereit: AtomicBool }
 
 struct Karte { d: wgpu::Device, q: wgpu::Queue, max: u64, aus: Arc<Mutex<Option<String>>> }
 /// Gleicht Schreibweisen wie „Intel(R)“ an
@@ -192,6 +193,7 @@ pub fn last(name: &str, s: &Stand, kaputt: bool) -> Erg<()> {
         let f = k.zahl(&lesen[j], x)?;
         s.fehler.fetch_add(f as u64, Relaxed);
         s.runden.fetch_add(1, Relaxed);
+        s.arbeit.fetch_add(gruppen as u64 * 256 * 3 * tiefe as u64, Relaxed);
     }
     for (_, x) in offen { k.warten(x)?; }
     Ok(())

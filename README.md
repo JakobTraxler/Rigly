@@ -2,13 +2,13 @@
 
 # Rigly
 
-Wartungswerkzeug für Windows 10/11 (64 Bit): Taskmanager mit Temperaturen, Deinstaller mit Restesuche, Updates und Treiber, Autostart, Speicher aufräumen, doppelte Dateien, Registry, Reparatur, Absturz-Analyse und Tests.
+Wartungswerkzeug für Windows 10/11 (64 Bit): Taskmanager mit Temperaturen, Deinstaller mit Restesuche, Updates und Treiber, Autostart, Speicher- und Datenträgerverwaltung, doppelte Dateien, Registry, Reparatur, Absturz-Analyse und Tests.
 
 **[Rigly-Setup.exe herunterladen](https://github.com/JakobTraxler/Rigly/releases/latest)**
 
 Windows warnt beim ersten Start, weil das Programm nicht signiert ist: „Weitere Informationen“, dann „Trotzdem ausführen“. Neue Versionen holt sich Rigly danach selbst.
 
-Benutzung auf eigene Gefahr. Registry-Einträge werden vor dem Löschen gesichert, Dateien kommen in den Papierkorb. Nur Zwischenspeicher werden endgültig gelöscht.
+Benutzung auf eigene Gefahr. Registry-Einträge werden vor dem Löschen gesichert, Dateien kommen in den Papierkorb. Nur Zwischenspeicher werden endgültig gelöscht. In der Datenträgerverwaltung gibt es keinen Papierkorb: Formatieren, Leeren und sicher Löschen sind endgültig.
 
 ## Neue Version veröffentlichen
 
@@ -28,11 +28,14 @@ Tests: `cargo test --target x86_64-pc-windows-gnu` (unter Windows oder mit Wine)
 | `src/util.rs` | Löschschutz, Papierkorb, Hintergrundaufgaben, Konsole, PowerShell |
 | `src/reg.rs` | Registry: erst sichern, dann löschen |
 | `src/live.rs`, `src/hw.rs` | laufende Messwerte, Prozesse, SSD, Akku, NVIDIA |
-| `src/programme.rs` | Deinstallieren, Reste, Windows-Apps |
-| `src/updates.rs` | winget, Treiber, Autostart |
+| `src/programme.rs`, `src/assistent.rs` | Deinstallieren Schritt für Schritt, Reste, Windows-Apps |
+| `src/jagd.rs` | Jagdmodus |
+| `src/platten.rs` | Datenträgerverwaltung mit Schutzregeln |
+| `src/modus.rs` | Leistungsmodi |
+| `src/updates.rs`, `src/treiber.rs` | winget, Treiber, Autostart |
 | `src/aufraeumen.rs` | Speicher, doppelte Dateien, Registry-Bereinigung |
 | `src/windows_seite.rs` | Hardware, Reparatur, Abstürze, Entrümpeln, Akku & Energie |
-| `src/tests_hw.rs` | SSD-, RAM-, Last- und Latenztest |
+| `src/tests_hw.rs` | Tests & Benchmarks |
 | `src/gpu.rs` | Dauerlast und Speichertest auf der Grafikkarte (wgpu) |
 | `src/strom.rs` | Watt je Programm, Akkufresser, USB-Messung |
 | `src/start.rs` | Start ohne Nachfrage |

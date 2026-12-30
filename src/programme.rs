@@ -144,9 +144,9 @@ pub fn zerlegen(s: &str, da: impl Fn(&Path) -> bool) -> Option<(PathBuf, String)
 }
 /// Was eine (gesammelte) Deinstallation gebracht hat
 #[derive(Default)]
-pub struct Ausgang { weg: Vec<Prg>, offen: Vec<(String, String)> }
+pub struct Ausgang { pub weg: Vec<Prg>, pub offen: Vec<(String, String)> }
 /// Mehrere Programme nacheinander, mit nur einem Wiederherstellungspunkt davor
-fn alle_deinstallieren(v: &[Prg], punkt: bool, f: &Fortschritt) -> Erg<Ausgang> {
+pub fn alle_deinstallieren(v: &[Prg], punkt: bool, f: &Fortschritt) -> Erg<Ausgang> {
     if punkt { crate::windows_seite::punkt_anlegen(&if v.len() == 1 { format!("Rigly: vor {}", v[0].name) } else { format!("Rigly: vor {} Programmen", v.len()) }, f)?; }
     let mut a = Ausgang::default();
     for (i, p) in v.iter().enumerate() {
@@ -199,6 +199,8 @@ pub struct Rest {
     pub sicher: bool,
     pub an: bool,
     pub groesse: u64,
+    /// Dateien im Ordner oder Einträge im Schlüssel
+    pub zahl: usize,
     pub grund: String,
 }
 /// Kern eines Namens: ohne Version, Klammern und Zusätze. „Foo Bar 2.1 (64-bit)“ → „foobar“
@@ -257,18 +259,52 @@ pub fn fremd(p: &Path, ich: &Prg, alle: &[Prg]) -> bool {
         (!ort.is_empty() && (ort == s || ort.starts_with(&format!(r"{s}\")))) || bef.starts_with(&format!(r"{s}\")) || kern(&a.name) == k
     })
 }
-pub fn reste(p: &Prg, alle: &[Prg], f: &Fortschritt) -> Erg<Vec<Rest>> {
+/// Was die Suche gerade tut, live für die Anzeige
+#[derive(Default)]
+pub struct Suchstand { pub ort: String, pub reg: usize, pub ordner: usize, pub dateien: usize, pub groesse: u64, pub zuletzt: Vec<(bool, String, String)> }
+pub type Stand = std::sync::Arc<std::sync::Mutex<Suchstand>>;
+fn vermessen(p: &Path, f: &Fortschritt, st: &Stand) -> (u64, usize) {
+    let Ok(m) = p.symlink_metadata() else { return (0, 0) };
+    if verknuepfung(&m) && !nur_cloud(&m) || f.ab() { return (0, 0); }
+    if m.is_file() { return (m.len(), 1); }
+    sperre(st).ort = p.display().to_string();
+    let (mut g, mut n) = (0, 0);
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() { let x = vermessen(&e.path(), f, st); g += x.0; n += x.1; }
+    (g, n)
+}
+/// Werte und Unterschlüssel zählen, höchstens ein paar tausend
+fn reg_zahl(w: Wurzel, p: &str, tief: usize) -> usize {
+    reg::werte(w, p).len() + if tief == 0 { 0 } else { reg::unter(w, p).iter().take(200).map(|u| 1 + reg_zahl(w, &format!(r"{p}\{u}"), tief - 1)).sum() }
+}
+/// Ordner, die sicher zu diesem Programm gehören (kleingeschrieben). Nur darüber werden Pfade in der Registry zugeordnet.
+fn eigene_orte(p: &Prg, alle: &[Prg]) -> Vec<String> {
+    let s = Schutz::system();
+    let mut v: Vec<String> = [PathBuf::from(&p.ort), messordner(p, alle).unwrap_or_default()].iter()
+        .filter(|o| s.erlaubt(o) && !fremd(o, p, alle) && passt(&name(o), &p.name).is_some()).filter_map(|o| norm(o)).collect();
+    v.dedup();
+    v
+}
+fn darin(befehl: &str, orte: &[String]) -> bool {
+    let b = ausschreiben(befehl.trim()).trim_start_matches('"').replace('/', "\\").to_lowercase();
+    let b = b.strip_prefix(r"\??\").unwrap_or(&b);
+    orte.iter().any(|o| b.starts_with(&format!(r"{o}\")))
+}
+/// tiefe: 0 = nur Eindeutiges, 1 = übliche Orte, 2 = zusätzlich alles, was den Programmordner erwähnt
+pub fn reste(p: &Prg, alle: &[Prg], tiefe: u8, st: &Stand, f: &Fortschritt) -> Erg<Vec<Rest>> {
     let schutz = Schutz::system();
     let mut v: Vec<Rest> = vec![];
     let mut da: HashSet<String> = HashSet::new();
+    let ab = || if f.ab() { Err("Abgebrochen.".to_string()) } else { Ok(()) };
+    let ort = |t: &str| sperre(st).ort = t.into();
     let mut ordner = |v: &mut Vec<Rest>, x: PathBuf, sicher: bool, grund: &str| {
         let Some(n) = norm(&x) else { return };
-        if x.symlink_metadata().is_ok() && schutz.erlaubt(&x) && !fremd(&x, p, alle) && !da.iter().any(|d| n == *d || n.starts_with(&format!(r"{d}\"))) {
+        if (sicher || tiefe > 0) && x.symlink_metadata().is_ok() && schutz.erlaubt(&x) && !fremd(&x, p, alle) && !da.iter().any(|d| n == *d || n.starts_with(&format!(r"{d}\"))) {
             da.insert(n);
-            v.push(Rest { groesse: ordnergroesse(&x, f), was: Was::Datei(x), sicher, an: sicher, grund: grund.into() });
+            let (g, z) = vermessen(&x, f, st);
+            { let mut s = sperre(st); if x.is_dir() { s.ordner += 1; } s.dateien += z; s.groesse += g; s.zuletzt.push((false, x.display().to_string(), gr(g))); }
+            v.push(Rest { groesse: g, zahl: z, was: Was::Datei(x), sicher, an: sicher, grund: grund.into() });
         }
     };
-    f.sag("Ordner durchsuchen …");
     if !p.ort.is_empty() {
         let o = PathBuf::from(&p.ort);
         // Installationsordner nur dann als eindeutig werten, wenn er auch nach dem Programm heißt
@@ -277,16 +313,25 @@ pub fn reste(p: &Prg, alle: &[Prg], f: &Fortschritt) -> Erg<Vec<Rest>> {
     }
     let firma = firmenkern(&p.firma);
     let wurzeln = [env("ProgramFiles"), env("ProgramFiles(x86)"), env("ProgramData"), env("LOCALAPPDATA"), env("LOCALAPPDATA").join("Programs"), env("APPDATA"), env("USERPROFILE").join(r"AppData\LocalLow")];
-    for w in &wurzeln {
+    for (i, w) in wurzeln.iter().enumerate() {
+        f.anteil(i as f32 / 7.0 * 0.4);
         for x in unterordner(w) {
-            if f.ab() { return Err("Abgebrochen.".into()); }
+            ab()?;
+            ort(&x.display().to_string());
             if let Some(s) = passt(&name(&x), &p.name) {
                 ordner(&mut v, x, s, "Name passt zum Programm");
             } else if firma.len() >= 3 && kern(&name(&x)) == firma {
                 for u in unterordner(&x) {
                     if let Some(s) = passt(&name(&u), &p.name) { ordner(&mut v, u, s, "Im Ordner des Herstellers"); }
                 }
+            } else if tiefe > 1 && !["microsoft", "packages", "windowsapps", "temp"].contains(&name(&x).to_lowercase().as_str()) {
+                for u in unterordner(&x) { if passt(&name(&u), &p.name) == Some(true) { ordner(&mut v, u, false, "Gleicher Name, tiefer gelegen"); } }
             }
+        }
+    }
+    if tiefe > 1 {
+        for w in [env("USERPROFILE").join("Documents"), env("USERPROFILE").join("Saved Games"), env("USERPROFILE"), env("TEMP")] {
+            for x in unterordner(&w) { if passt(&name(&x), &p.name) == Some(true) { ordner(&mut v, x, false, "Vielleicht eigene Dateien von dir"); } }
         }
     }
     for w in [env("ProgramData").join(r"Microsoft\Windows\Start Menu\Programs"), env("APPDATA").join(r"Microsoft\Windows\Start Menu\Programs"), env("USERPROFILE").join("Desktop"), env("PUBLIC").join("Desktop")] {
@@ -300,34 +345,83 @@ pub fn reste(p: &Prg, alle: &[Prg], f: &Fortschritt) -> Erg<Vec<Rest>> {
             }
         }
     }
-    f.sag("Registry durchsuchen …");
-    let r = |v: &mut Vec<Rest>, w, pfad: String, sicher, grund: &str| {
-        let z = Ziel { w, pfad, wert: None };
-        if reg::erlaubt(&z) { v.push(Rest { was: Was::Reg(z), sicher, an: sicher, groesse: 0, grund: grund.into() }); }
+    f.anteil(0.45);
+    let mut schon: HashSet<String> = HashSet::new();
+    let mut r = |v: &mut Vec<Rest>, w: Wurzel, pfad: String, wert: Option<String>, sicher: bool, grund: &str| {
+        let z = Ziel { w, pfad, wert };
+        if !(sicher || tiefe > 0) || !reg::erlaubt(&z) || !schon.insert(z.anzeige().to_lowercase()) { return; }
+        let n = if z.wert.is_some() { 1 } else { reg_zahl(w, &z.pfad, 4).max(1) };
+        { let mut s = sperre(st); s.reg += 1; s.zuletzt.push((true, z.anzeige(), eintraege(n))); }
+        v.push(Rest { was: Was::Reg(z), sicher, an: sicher, groesse: 0, zahl: n, grund: grund.into() });
     };
-    if reg::auf(p.w(), &p.schluessel).is_some() { r(&mut v, p.w(), p.schluessel.clone(), true, "Eintrag in der Programmliste"); }
+    if reg::auf(p.w(), &p.schluessel).is_some() { r(&mut v, p.w(), p.schluessel.clone(), None, true, "Eintrag in der Programmliste"); }
     let andere: HashSet<String> = alle.iter().filter(|a| a.schluessel != p.schluessel).map(|a| kern(&a.name)).collect();
     for (w, b) in [(Wurzel::Hkcu, "SOFTWARE"), (Wurzel::Hklm, "SOFTWARE"), (Wurzel::Hklm, r"SOFTWARE\WOW6432Node")] {
         for k in reg::unter(w, b) {
+            ab()?;
+            ort(&format!(r"{}\{b}\{k}", w.name()));
             if andere.contains(&kern(&k)) { continue; }
             if let Some(s) = passt(&k, &p.name) {
-                r(&mut v, w, format!(r"{b}\{k}"), s, "Name passt zum Programm");
+                r(&mut v, w, format!(r"{b}\{k}"), None, s, "Name passt zum Programm");
             } else if firma.len() >= 3 && kern(&k) == firma {
                 for u in reg::unter(w, &format!(r"{b}\{k}")) {
                     if andere.contains(&kern(&u)) { continue; }
-                    if let Some(s) = passt(&u, &p.name) { r(&mut v, w, format!(r"{b}\{k}\{u}"), s, "Unter dem Hersteller"); }
+                    if let Some(s) = passt(&u, &p.name) { r(&mut v, w, format!(r"{b}\{k}\{u}"), None, s, "Unter dem Hersteller"); }
                 }
             }
+        }
+    }
+    f.anteil(0.6);
+    let orte = eigene_orte(p, alle);
+    if orte.is_empty() { return Ok(v); }
+    // Ab hier zählt nur, was auf den Ordner dieses Programms zeigt
+    for (w, b) in [(Wurzel::Hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"), (Wurzel::Hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"), (Wurzel::Hklm, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")] {
+        if let Some(k) = reg::auf(w, b) { for n in reg::werte(w, b) { if darin(&reg::text(&k, &n), &orte) { r(&mut v, w, b.into(), Some(n), true, "Autostart aus dem Programmordner"); } } }
+    }
+    for w in [Wurzel::Hkcu, Wurzel::Hklm] {
+        let b = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+        for k in reg::unter(w, b) { let pf = format!(r"{b}\{k}"); if reg::auf(w, &pf).is_some_and(|x| darin(&reg::text(&x, ""), &orte)) { r(&mut v, w, pf, None, true, "Programmpfad"); } }
+    }
+    for k in reg::unter(Wurzel::Hklm, r"SYSTEM\CurrentControlSet\Services") {
+        ab()?;
+        let pf = format!(r"SYSTEM\CurrentControlSet\Services\{k}");
+        let Some(b) = reg::auf(Wurzel::Hklm, &pf).map(|x| reg::text(&x, "ImagePath")).filter(|b| darin(b, &orte)) else { continue };
+        // Dienste, deren Datei noch da ist, laufen vielleicht noch
+        let tot = zerlegen(&b, |x| x.is_file()).is_none_or(|(e, _)| !e.is_file());
+        r(&mut v, Wurzel::Hklm, pf, None, tot, "Dienst aus dem Programmordner");
+    }
+    f.anteil(0.7);
+    if tiefe > 1 {
+        for w in [Wurzel::Hkcu, Wurzel::Hklm] {
+            let c = r"SOFTWARE\Classes";
+            for k in reg::unter(w, c) {
+                ab()?;
+                if k.starts_with('.') || k.starts_with('*') || k.eq_ignore_ascii_case("CLSID") { continue; }
+                ort(&format!(r"{}\{c}\{k}", w.name()));
+                let pf = format!(r"{c}\{k}");
+                if reg::auf(w, &format!(r"{pf}\shell\open\command")).is_some_and(|x| darin(&reg::text(&x, ""), &orte)) { r(&mut v, w, pf, None, true, "Dateityp oder Link des Programms"); }
+            }
+            for k in reg::unter(w, &format!(r"{c}\Applications")) { let pf = format!(r"{c}\Applications\{k}"); if reg::auf(w, &format!(r"{pf}\shell\open\command")).is_some_and(|x| darin(&reg::text(&x, ""), &orte)) { r(&mut v, w, pf, None, true, "„Öffnen mit“"); } }
+            f.anteil(0.8);
+            for k in reg::unter(w, &format!(r"{c}\CLSID")) {
+                ab()?;
+                let pf = format!(r"{c}\CLSID\{k}");
+                ort(&format!(r"{}\{pf}", w.name()));
+                if ["InprocServer32", "LocalServer32"].iter().any(|u| reg::auf(w, &format!(r"{pf}\{u}")).is_some_and(|x| darin(&reg::text(&x, ""), &orte))) { r(&mut v, w, pf, None, true, "Baustein aus dem Programmordner"); }
+            }
+        }
+        for b in [r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store"] {
+            for n in reg::werte(Wurzel::Hkcu, b) { if darin(&n, &orte) { r(&mut v, Wurzel::Hkcu, b.into(), Some(n), true, "Merkzettel von Windows"); } }
         }
     }
     Ok(v)
 }
 /// Reste mehrerer Programme in einer Liste, jeder Ort nur einmal
-fn reste_mehrere(v: &[Prg], alle: &[Prg], f: &Fortschritt) -> Erg<Vec<Rest>> {
+pub fn reste_mehrere(v: &[Prg], alle: &[Prg], tiefe: u8, st: &Stand, f: &Fortschritt) -> Erg<Vec<Rest>> {
     let mut aus: Vec<Rest> = vec![];
     let ort = |r: &Rest| match &r.was { Was::Datei(p) => norm(p).unwrap_or_default(), Was::Reg(z) => z.anzeige().to_lowercase() };
     for p in v {
-        for mut r in reste(p, alle, f)? {
+        for mut r in reste(p, alle, tiefe, st, f)? {
             let o = ort(&r);
             if aus.iter().any(|a| { let x = ort(a); x == o || o.starts_with(&format!("{x}\\")) }) { continue; }
             if v.len() > 1 { r.grund = format!("{} · {}", p.name, r.grund); }
@@ -335,21 +429,6 @@ fn reste_mehrere(v: &[Prg], alle: &[Prg], f: &Fortschritt) -> Erg<Vec<Rest>> {
         }
     }
     Ok(aus)
-}
-fn reste_loeschen(v: Vec<Rest>, name: String) -> Erg<String> {
-    let regs: Vec<Ziel> = v.iter().filter_map(|r| match &r.was { Was::Reg(z) => Some(z.clone()), _ => None }).collect();
-    let dat: Vec<PathBuf> = v.iter().filter_map(|r| match &r.was { Was::Datei(p) => Some(p.clone()), _ => None }).collect();
-    let mut t = vec![];
-    if !regs.is_empty() {
-        let (_, n, f) = reg::sichern_und_loeschen(&regs, &format!("Reste {name}"))?;
-        t.push(format!("{n} Registry-Einträge entfernt und gesichert."));
-        t.extend(f);
-    }
-    if !dat.is_empty() {
-        papierkorb(&dat)?;
-        t.push(format!("{} Ordner und Dateien im Papierkorb.", dat.len()));
-    }
-    Ok(t.join(" "))
 }
 
 // ------------------------------------------------------------------ Windows-Apps
@@ -362,6 +441,14 @@ pub struct Apx {
     pub voll: String,
     pub anzeige: Option<String>,
     pub version: String,
+    pub familie: String,
+}
+impl Apx {
+    pub fn ordner_daten(&self) -> Option<PathBuf> { (!self.familie.is_empty()).then(|| env("LOCALAPPDATA").join("Packages").join(&self.familie)).filter(|p| p.is_dir()) }
+}
+/// Sucht erst die Fassung, die jetzt installiert ist: Der Store tauscht sie sonst zwischen Anzeigen und Entfernen aus.
+pub fn app_weg(a: &Apx) -> Schritt {
+    ps_schritt(&app_name(a), &format!("$n={};$a=@(Get-AppxPackage -Name $n);if($a.Count -eq 0){{'War schon nicht mehr installiert.'}}else{{foreach($x in $a){{\"Entferne $($x.PackageFullName)\";try{{Remove-AppxPackage -Package $x.PackageFullName}}catch{{if(@(Get-AppxPackage -Name $n).Count -gt 0){{throw}}}}}};if(@(Get-AppxPackage -Name $n).Count -gt 0){{throw 'Die App ist noch da. Vielleicht läuft sie gerade oder Windows gibt sie nicht frei.'}};'Entfernt.'}}", ps_text(&a.name)))
 }
 const APPS: &[(&str, &str)] = &[("Microsoft.XboxGamingOverlay", "Xbox Game Bar"), ("Microsoft.XboxGameOverlay", "Xbox Game Bar (Plug-in)"), ("Microsoft.XboxIdentityProvider", "Xbox-Anmeldung"), ("Microsoft.XboxSpeechToTextOverlay", "Xbox Sprache zu Text"), ("Microsoft.Xbox.TCUI", "Xbox Live"), ("Microsoft.GamingApp", "Xbox"),
     ("Microsoft.BingNews", "Nachrichten"), ("Microsoft.BingWeather", "Wetter"), ("Microsoft.GetHelp", "Hilfe anfordern"), ("Microsoft.Getstarted", "Tipps"), ("Microsoft.MicrosoftSolitaireCollection", "Solitaire"), ("Microsoft.WindowsFeedbackHub", "Feedback-Hub"),
@@ -371,7 +458,7 @@ const APPS_GESPERRT: &[&str] = &["Microsoft.WindowsStore", "Microsoft.StorePurch
 pub fn apps_laden() -> Erg<Vec<Apx>> {
     let mut v: Vec<Apx> = ps_json("$s=@{};try{Get-StartApps|%{$i=$_.AppID.IndexOf('!');if($i -gt 0){$s[$_.AppID.Substring(0,$i)]=$_.Name}}}catch{};\
         @(Get-AppxPackage|?{-not $_.IsFramework -and -not $_.IsResourcePackage -and -not $_.NonRemovable -and $_.SignatureKind -ne 'System'}|\
-        Select-Object @{n='Name';e={$_.Name}},@{n='Voll';e={$_.PackageFullName}},@{n='Anzeige';e={$s[$_.PackageFamilyName]}},@{n='Ordner';e={$_.InstallLocation}},@{n='Version';e={\"$($_.Version)\"}})|ConvertTo-Json -Compress")?;
+        Select-Object @{n='Name';e={$_.Name}},@{n='Voll';e={$_.PackageFullName}},@{n='Anzeige';e={$s[$_.PackageFamilyName]}},@{n='Ordner';e={$_.InstallLocation}},@{n='Version';e={\"$($_.Version)\"}},@{n='Familie';e={$_.PackageFamilyName}})|ConvertTo-Json -Compress")?;
     v.retain(|a| !APPS_GESPERRT.contains(&a.name.as_str()));
     for a in &mut v { a.logo = a.ordner.as_deref().and_then(crate::icons::app_logo).unwrap_or_default(); }
     v.sort_by_key(|a| app_name(a).to_lowercase());
@@ -388,8 +475,8 @@ pub fn echt() -> Vec<(&'static str, Erg<String>)> {
         ("Apps", apps_laden().map(|v| format!("{} {:?}", v.len(), v.iter().take(6).map(app_name).collect::<Vec<_>>()))), ("Programme", Ok(format!("{} {:?}", liste().len(), liste().iter().take(4).map(|p| (p.name.clone(), zerlegen(&p.befehl, |x| x.is_file()).is_some())).collect::<Vec<_>>())))]
 }
 #[cfg(test)]
-pub fn skripte() { let _ = apps_laden(); }
-fn app_name(a: &Apx) -> String {
+pub fn skripte() { let _ = apps_laden(); app_weg(&Apx { name: "Foo'x".into(), ..Default::default() }); }
+pub fn app_name(a: &Apx) -> String {
     APPS.iter().find(|x| x.0 == a.name).map(|x| x.1.to_string()).or_else(|| a.anzeige.clone().filter(|x| !x.is_empty())).unwrap_or_else(|| a.name.rsplit('.').next().unwrap_or("").into())
 }
 
@@ -398,14 +485,15 @@ fn app_name(a: &Apx) -> String {
 pub struct SeiteProgramme {
     pub liste: Laden<Vec<Prg>>,
     suche: String,
-    sort: (usize, bool),
+    pub sort: (usize, bool),
     pub gewaehlt: Option<String>,
     pub tab: usize,
     pub wahl: HashSet<String>,
-    lauf: Option<Job<Ausgang>>,
-    pub reste: Laden<Vec<Rest>>,
-    pub reste_von: Option<(Vec<Prg>, bool)>,
-    weg: Option<Job<String>>,
+    pub ass: Option<crate::assistent::Assistent>,
+    pub jagen: bool,
+    app_sort: (usize, bool),
+    pub app_gr: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>>>,
+    app_misst: Option<Job<()>>,
     pub apps: Laden<Vec<Apx>>,
     app_wahl: HashSet<String>,
     app_lief: bool,
@@ -430,49 +518,47 @@ impl SeiteProgramme {
             Ok(())
         }));
     }
-    fn suche_reste(&mut self, v: Vec<Prg>, weg: bool) {
-        self.reste = Default::default();
-        self.reste_von = Some((v.clone(), weg));
-        self.reste.start(move |f| reste_mehrere(&v, &liste(), f));
+    pub fn app_markieren(&mut self, n: &str) { self.suche.clear(); self.app_wahl = self.apps.da.iter().flatten().filter(|a| a.name == n).map(|a| a.voll.clone()).collect(); if let Some(a) = self.apps.da.iter().flatten().find(|a| a.name == n) { self.suche = app_name(a); } }
+    pub fn suche_reste(&mut self, v: Vec<Prg>) { self.ass = Some(crate::assistent::Assistent::nur_reste(v)); }
+    pub fn groesse(&self, p: &Prg) -> u64 { if p.groesse > 0 { p.groesse } else { sperre(&self.groessen).get(&p.schluessel).copied().unwrap_or(0) } }
+    /// Apps und ihre Daten im Hintergrund messen
+    fn apps_messen(&mut self) {
+        if self.app_misst.as_ref().is_some_and(|j| j.fertig().is_some()) { self.app_misst = None; }
+        if self.app_misst.is_some() || !self.apps.frisch { return; }
+        let v: Vec<Apx> = { let m = sperre(&self.app_gr); self.apps.da.iter().flatten().filter(|a| !m.contains_key(&a.voll)).cloned().collect() };
+        if v.is_empty() { return; }
+        let z = self.app_gr.clone();
+        self.app_misst = Some(Job::start(move |f| {
+            for a in v {
+                let app = a.ordner.as_deref().map(|o| ordnergroesse(Path::new(o), f)).unwrap_or(0);
+                let d = a.ordner_daten().map(|o| ordnergroesse(&o, f)).unwrap_or(0);
+                sperre(&z).insert(a.voll.clone(), (app, d));
+            }
+            Ok(())
+        }));
     }
     pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         self.liste.pruef();
         if self.liste.nie() { self.liste.start(|_| Ok(liste())); }
-        if let Some(r) = self.lauf.as_ref().and_then(|j| j.fertig()) {
-            self.lauf = None;
-            self.liste.start(|_| Ok(liste()));
-            match r {
-                Ok(a) => {
-                    let offen = a.offen.iter().map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>().join("\n");
-                    self.wahl.retain(|s| !a.weg.iter().any(|p| &p.schluessel == s));
-                    match a.weg.len() {
-                        0 => g.sag(format!("Nichts deinstalliert.\n{offen}"), false),
-                        n => {
-                            let t = if n == 1 { format!("{} ist deinstalliert.", a.weg[0].name) } else { format!("{n} Programme sind deinstalliert.") };
-                            g.sag(if offen.is_empty() { format!("{t} Ich suche jetzt nach Resten.") } else { format!("{t} Übrig geblieben:\n{offen}") }, offen.is_empty());
-                            self.suche_reste(a.weg, true);
-                        }
-                    }
-                }
-                Err(e) => g.sag(e, false),
-            }
+        if let Some(a) = &mut self.ass {
+            let zu = a.zeigen(ui, g);
+            if a.neu { a.neu = false; self.liste.start(|_| Ok(liste())); }
+            if let Some(w) = &a.ausgang { self.wahl.retain(|s| !w.weg.iter().any(|p| &p.schluessel == s)); }
+            if zu { self.ass = None; self.liste.start(|_| Ok(liste())); }
+            return;
         }
-        if let Some(r) = self.weg.as_ref().and_then(|j| j.fertig()) {
-            self.weg = None;
-            self.liste.start(|_| Ok(liste()));
-            match r {
-                Ok(t) => { g.sag(t, true); self.reste_von = None; }
-                Err(e) => { g.sag(e, false); if let Some((p, w)) = self.reste_von.clone() { self.suche_reste(p, w); } }
-            }
-        }
-        if self.reste_von.is_some() { return self.reste_seite(ui, g); }
-        kopf(ui, "Deinstallieren", "Entfernt Programme samt Ordnern und Registry-Einträgen, die der Deinstaller übersieht.");
+        kopf_mit(ui, "Deinstallieren", "Entfernt Programme samt Ordnern und Registry-Einträgen, die der Deinstaller übersieht.", |ui| {
+            let (r, a) = ui.allocate_exact_size(vec2(148.0, 36.0), Sense::click());
+            let v = ui.style().interact(&a).clone();
+            ui.painter().rect(r, 7.0, v.weak_bg_fill, v.bg_stroke, StrokeKind::Inside);
+            symbol(ui.painter(), Rect::from_center_size(r.left_center() + vec2(24.0, 0.0), Vec2::splat(20.0)), Sym::Ziel, akzent(ui));
+            ui.painter().text(r.left_center() + vec2(44.0, 0.0), Align2::LEFT_CENTER, "Jagdmodus", FontId::proportional(14.0), ui.visuals().override_text_color.unwrap());
+            a.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Jagdmodus"));
+            if a.on_hover_text("Fadenkreuz auf ein Fenster oder Desktop-Symbol ziehen, und Rigly findet das Programm dazu").clicked() { self.jagen = true; }
+        });
         reiter(ui, &mut self.tab, &[(0, "Programme"), (1, "Windows-Apps")]);
         if self.tab == 1 { return self.apps_seite(ui, g); }
-        if let Some(j) = &self.lauf {
-            karte(ui, |ui| { ui.set_width(ui.available_width()); warten(ui, &j.p); });
-        }
-        let frei = self.lauf.is_none();
+        let frei = true;
         let q = self.suche.to_lowercase();
         let mut v: Vec<Prg> = self.liste.da.iter().flatten().filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q) || p.firma.to_lowercase().contains(&q)).cloned().collect();
         ui.horizontal(|ui| {
@@ -488,7 +574,7 @@ impl SeiteProgramme {
                     if haupt_an(ui, !m.is_empty() && frei, &format!("{} deinstallieren", m.len())).on_hover_text(m.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n")).clicked() { self.start(m, g); }
                     if ui.button("Auswahl leeren").clicked() { self.wahl.clear(); }
                 }
-                if ui.add_enabled(sel.is_some() && frei, Button::new("Nur Reste suchen")).on_hover_text("Wenn der Deinstaller fehlt oder nicht funktioniert").clicked() { self.suche_reste(vec![sel.clone().unwrap()], false); }
+                if ui.add_enabled(sel.is_some() && frei, Button::new("Nur Reste suchen")).on_hover_text("Wenn der Deinstaller fehlt oder nicht funktioniert").clicked() { self.suche_reste(vec![sel.clone().unwrap()]); }
                 if ui.add_enabled(sel.as_ref().is_some_and(|p| Path::new(&p.ort).is_dir()), Button::new("Ordner öffnen")).clicked() { oeffnen(&sel.unwrap().ort); }
             });
         });
@@ -523,59 +609,19 @@ impl SeiteProgramme {
             }));
         match los {
             Some((p, true)) => self.start(vec![p], g),
-            Some((p, false)) => self.suche_reste(vec![p], false),
+            Some((p, false)) => self.suche_reste(vec![p]),
             None => {}
         }
     }
-    fn start(&mut self, v: Vec<Prg>, g: &mut Gemeinsam) {
+    pub fn start(&mut self, mut v: Vec<Prg>, g: &mut Gemeinsam) {
         if v.iter().any(|p| p.name.starts_with("Rigly")) {
             return g.sag("Rigly kann sich nicht selbst entfernen, während es läuft. Bitte über die Windows-Einstellungen deinstallieren.", false);
         }
         // Es öffnet sich der eigene Deinstaller des Programms, dort wird noch einmal bestätigt
-        let punkt = g.opt.wiederherstellung;
-        self.lauf = Some(Job::start(move |f| alle_deinstallieren(&v, punkt, f)));
-    }
-    fn reste_seite(&mut self, ui: &mut Ui, _g: &mut Gemeinsam) {
-        self.reste.pruef();
-        let (p, weg) = self.reste_von.clone().unwrap();
-        let name = if p.len() == 1 { p[0].name.clone() } else { format!("{} Programmen", p.len()) };
-        kopf(ui, &format!("Reste von {name}"), if p.len() > 1 { "Das haben die Deinstaller übrig gelassen." } else if weg { "Das hat der Deinstaller übrig gelassen." } else { "Diese Ordner und Einträge gehören vermutlich zu diesem Programm." });
-        if !weg { hinweis(ui, MITTEL, "Das Programm ist noch installiert oder steht noch in der Liste. Entferne Reste nur, wenn der normale Deinstaller nicht funktioniert."); }
-        if let Some(j) = &self.reste.job { warten(ui, &j.p); }
-        if self.weg.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Wird entfernt …"); }); }
-        if let Some(f) = &self.reste.fehler { hinweis(ui, SCHLECHT, f); }
-        let frei = self.weg.is_none();
-        let mut v = self.reste.da.take().unwrap_or_default();
-        let fertig = !self.reste.laeuft();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(frei, Button::new("Zurück zur Liste")).clicked() { if let Some(j) = &self.reste.job { j.p.stopp.store(true, std::sync::atomic::Ordering::Relaxed); } self.reste_von = None; }
-            let an: Vec<Rest> = v.iter().filter(|r| r.an).cloned().collect();
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if rot(ui, frei && !an.is_empty(), &format!("{} Reste entfernen", an.len())).clicked() {
-                    let n = name.clone();
-                    // Auswahl wird hier abgehakt und ist sichtbar; Dateien gehen in den Papierkorb, die Registry wird gesichert
-                    self.weg = Some(Job::start(move |_| reste_loeschen(an, n)));
-                }
-                if ui.button("Nichts").clicked() { v.iter_mut().for_each(|r| r.an = false); }
-                if ui.button("Eindeutige").clicked() { v.iter_mut().for_each(|r| r.an = r.sicher); }
-            });
-        });
-        if fertig && v.is_empty() && self.reste.fehler.is_none() { hinweis(ui, GUT, "Keine Reste gefunden. Das Programm hat sauber aufgeräumt."); }
-        else if fertig { leise(ui, "Eindeutige Treffer sind schon angehakt. Bei „vermutlich“ bitte kurz selbst hinschauen. Dateien kommen in den Papierkorb, Registry-Einträge werden vorher gesichert."); }
-        egui_tabelle(ui, "reste", &[Column::exact(34.0), Column::initial(100.0), Column::remainder().at_least(300.0).clip(true), Column::initial(190.0).clip(true), Column::initial(80.0)])
-            .header(26.0, |mut h| for t in ["", "Treffer", "Wo", "Warum", "Größe"] { h.col(|ui| { ui.label(fett(t, 13.0)); }); })
-            .body(|b| b.rows(30.0, v.len(), |mut r| {
-                let x = &mut v[r.index()];
-                r.col(|ui| { ui.checkbox(&mut x.an, ""); });
-                r.col(|ui| if x.sicher { marke(ui, "eindeutig", GUT) } else { marke(ui, "vermutlich", MITTEL) });
-                r.col(|ui| match &x.was {
-                    Was::Datei(p) => { if ui.add(Label::new(p.display().to_string()).truncate().sense(Sense::click())).on_hover_text("Klick öffnet den Ordner").clicked() { zeigen(p); } }
-                    Was::Reg(z) => { ui.add(Label::new(z.anzeige()).truncate()); }
-                });
-                r.col(|ui| { leise(ui, &x.grund); });
-                r.col(|ui| { ui.label(if matches!(x.was, Was::Datei(_)) { gr(x.groesse) } else { "Registry".into() }); });
-            }));
-        if fertig && self.reste.fehler.is_none() { self.reste.da = Some(v); }
+        let alle = self.liste.da.clone().unwrap_or_default();
+        // den Ordner jetzt merken: Nach dem Deinstallieren lässt er sich nicht mehr herleiten
+        for p in &mut v { p.groesse = self.groesse(p); if p.ort.is_empty() { if let Some(o) = messordner(p, &alle) { p.ort = o.display().to_string(); } } }
+        self.ass = Some(crate::assistent::Assistent::deinstallieren(v, g.opt.wiederherstellung));
     }
     fn apps_seite(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         self.apps.pruef();
@@ -591,20 +637,32 @@ impl SeiteProgramme {
                     let namen = v.iter().map(|a| format!("• {}", app_name(a))).collect::<Vec<_>>().join("\n");
                     self.app_lief = true;
                     g.frag("Apps entfernen?", format!("{namen}\n\nDie Apps werden für dein Benutzerkonto entfernt, samt ihren Einstellungen. Über den Microsoft Store lassen sie sich wieder installieren."), "Entfernen", true, move |g| {
-                        g.befehl("Windows-Apps entfernen", v.iter().map(|a| ps_schritt(&app_name(a), &format!("Remove-AppxPackage -Package {}", ps_text(&a.voll)))).collect());
+                        g.befehl("Windows-Apps entfernen", v.iter().map(app_weg).collect());
                     });
                 }
             });
         });
-        if let Some(f) = &self.apps.fehler { hinweis(ui, SCHLECHT, f); }
+        if let Some(f) = &self.apps.fehler { fehler(ui, f); }
         let v: Vec<Apx> = self.apps.da.iter().flatten().filter(|a| q.is_empty() || app_name(a).to_lowercase().contains(&q) || a.name.to_lowercase().contains(&q)).cloned().collect();
-        egui_tabelle(ui, "apps", &[Column::exact(34.0), Column::initial(280.0).clip(true), Column::remainder().clip(true), Column::initial(150.0).clip(true)])
-            .header(26.0, |mut h| for t in ["", "App", "Paket", "Version"] { h.col(|ui| { ui.label(fett(t, 13.0)); }); })
+        self.apps_messen();
+        let gr_ = sperre(&self.app_gr).clone();
+        let mut v = v;
+        let s = self.app_sort;
+        v.sort_by(|a, b| {
+            let (x, y) = (gr_.get(&a.voll).copied().unwrap_or_default(), gr_.get(&b.voll).copied().unwrap_or_default());
+            let o = match s.0 { 1 => x.0.cmp(&y.0), 2 => x.1.cmp(&y.1), 3 => (x.0 + x.1).cmp(&(y.0 + y.1)), 4 => a.version.cmp(&b.version), _ => app_name(a).to_lowercase().cmp(&app_name(b).to_lowercase()) };
+            if s.1 { o.reverse() } else { o }
+        });
+        egui_tabelle(ui, "apps", &[Column::exact(34.0), Column::remainder().at_least(260.0).clip(true), Column::initial(100.0), Column::initial(120.0), Column::initial(110.0), Column::initial(150.0).clip(true)])
+            .header(28.0, |mut h| { h.col(|_| {}); for (i, t) in ["App", "App-Größe", "Eigene Daten", "Zusammen", "Version"].iter().enumerate() { h.col(|ui| sortkopf(ui, t, i, &mut self.app_sort, (1..4).contains(&i))); } })
             .body(|b| b.rows(30.0, v.len(), |mut r| {
                 let a = &v[r.index()];
                 r.col(|ui| { let mut an = self.app_wahl.contains(&a.voll); if ui.checkbox(&mut an, "").changed() { if an { self.app_wahl.insert(a.voll.clone()); } else { self.app_wahl.remove(&a.voll); } } });
-                r.col(|ui| { g.sym.zeigen(ui, &a.logo, &app_name(a), 22.0); ui.add(Label::new(app_name(a)).truncate()); if APPS_BEHALTEN.iter().any(|x| a.name.starts_with(x)) { marke(ui, "besser behalten", MITTEL); } });
-                r.col(|ui| { let c = schwach(ui); ui.add(Label::new(RichText::new(&a.name).color(c)).truncate()); });
+                r.col(|ui| { g.sym.zeigen(ui, &a.logo, &app_name(a), 22.0); ui.add(Label::new(app_name(a)).truncate()).on_hover_text(&a.name); if APPS_BEHALTEN.iter().any(|x| a.name.starts_with(x)) { marke(ui, "besser behalten", MITTEL); } });
+                match gr_.get(&a.voll) {
+                    Some(&(x, d)) => { r.col(|ui| { if x > 0 { ui.label(gr(x)); } else { leise(ui, "–").on_hover_text("Windows gibt den Ordner dieser App nicht frei"); } }); r.col(|ui| { ui.label(if d > 0 { gr(d) } else { "–".into() }); }); r.col(|ui| { if x + d > 0 { ui.label(fett(gr(x + d), 14.0)); } else { leise(ui, "–"); } }); }
+                    None => for _ in 0..3 { r.col(|ui| { leise(ui, "…"); }); },
+                }
                 r.col(|ui| { ui.label(&a.version); });
             }));
     }
@@ -680,6 +738,28 @@ mod tests {
         windows_registry::CURRENT_USER.remove_tree(k("RiglyMehrB")).unwrap();
     }
     #[test]
+    fn restsuche_gruendlich() {
+        let k = |p: &str, n: &str, w: &str| windows_registry::CURRENT_USER.create(p).unwrap().set_string(n, w).unwrap();
+        let o = env("LOCALAPPDATA").join("Riglytiefprog");
+        let e = format!(r#""{}\riglytief.exe" "%1""#, o.display());
+        let fremd_exe = r#""C:\Program Files\Anderes\riglytief.exe" "%1""#;
+        const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+        k(r"SOFTWARE\Classes\riglytief-link\shell\open\command", "", &e);
+        k(r"SOFTWARE\Classes\riglyfremd-link\shell\open\command", "", fremd_exe);
+        k(r"SOFTWARE\Classes\CLSID\{0A1B2C3D-0000-0000-0000-000000000001}\LocalServer32", "", &e);
+        k(RUN, "RiglyTiefStart", &e);
+        k(RUN, "RiglyTiefFremd", fremd_exe);
+        let p = Prg { name: "Riglytiefprog".into(), schluessel: "x".into(), ort: o.display().to_string(), ..Default::default() };
+        let such = |t: u8| { let r = reste(&p, &[p.clone()], t, &Stand::default(), &Fortschritt::neu()).unwrap(); let mut v: Vec<String> = r.iter().map(|r| match &r.was { Was::Reg(z) => z.anzeige(), Was::Datei(p) => p.display().to_string() }).collect(); v.sort(); v };
+        assert_eq!(such(0).len(), 1, "nur der Autostart: {:?}", such(0));
+        let v = such(2);
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(!v.iter().any(|x| x.to_lowercase().contains("fremd")));
+        for x in ["riglytief-link", "riglyfremd-link", r"CLSID\{0A1B2C3D-0000-0000-0000-000000000001}"] { windows_registry::CURRENT_USER.remove_tree(format!(r"SOFTWARE\Classes\{x}")).unwrap(); }
+        let r = windows_registry::CURRENT_USER.create(RUN).unwrap();
+        for x in ["RiglyTiefStart", "RiglyTiefFremd"] { r.remove_value(x).unwrap(); }
+    }
+    #[test]
     fn restsuche_echt() {
         // komplett mit Testdaten in der echten Umgebung (Wine)
         let l = env("LOCALAPPDATA");
@@ -692,10 +772,14 @@ mod tests {
         windows_registry::CURRENT_USER.create(&p.schluessel).unwrap().set_string("DisplayName", &p.name).unwrap();
         let alle = liste();
         assert!(alle.iter().any(|a| a.name == p.name));
-        let r = reste(&p, &alle, &Fortschritt::neu()).unwrap();
+        let st = Stand::default();
+        let r = reste(&p, &alle, 1, &st, &Fortschritt::neu()).unwrap();
         assert_eq!(r.len(), 3, "{r:#?}");
+        assert_eq!({ let s = sperre(&st); (s.reg, s.ordner, s.dateien, s.groesse) }, (2, 1, 1, 5000));
         assert!(r.iter().all(|x| x.sicher) && r.iter().any(|x| x.groesse == 5000));
-        reste_loeschen(r, "Test".into()).unwrap();
+        let z: Vec<Ziel> = r.iter().filter_map(|r| match &r.was { Was::Reg(z) => Some(z.clone()), _ => None }).collect();
+        reg::sichern_und_loeschen(&z, "Test").unwrap();
+        papierkorb(&[o.clone()]).unwrap();
         assert!(!o.exists() && l.join("Fremdprogramm").exists());
         assert!(reg::auf(Wurzel::Hkcu, r"SOFTWARE\Riglytestprog").is_none() && !liste().iter().any(|a| a.name == p.name));
         let _ = std::fs::remove_dir(l.join("Fremdprogramm"));

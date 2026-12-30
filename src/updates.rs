@@ -55,20 +55,11 @@ pub fn updates_laden() -> Erg<Vec<Upd>> {
 #[derive(Clone, serde::Deserialize, Default)]
 #[serde(default)]
 pub struct Treiber { pub id: String, pub titel: String, pub firma: Option<String>, pub datum: Option<String>, pub mb: f64 }
-#[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
-#[serde(default)]
-pub struct Geraet { pub name: Option<String>, pub firma: Option<String>, pub version: Option<String>, pub datum: Option<String>, pub code: u32 }
+use crate::treiber::{geraete_laden, Geraet};
 fn treiber_laden() -> Erg<Vec<Treiber>> {
     ps_json("$ErrorActionPreference='Stop';$r=(New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver' and IsHidden=0\");\
         @($r.Updates|%{[pscustomobject]@{id=$_.Identity.UpdateID;titel=$_.Title;firma=$_.DriverProvider;datum=$(if($_.DriverVerDate){$_.DriverVerDate.ToString('yyyy-MM-dd')});mb=[math]::Round($_.MaxDownloadSize/1MB,1)}})|ConvertTo-Json -Compress")
 }
-pub fn geraete_laden() -> Erg<Vec<Geraet>> {
-    let mut v: Vec<Geraet> = ps_json("@(Get-CimInstance Win32_PnPEntity|?{$_.ConfigManagerErrorCode -notin 0,45}|%{[pscustomobject]@{name=$(if($_.Name){$_.Name}else{$_.DeviceID});firma=$_.Manufacturer;code=[int]$_.ConfigManagerErrorCode}})+\
-        @(Get-CimInstance Win32_PnPSignedDriver|?{$_.DriverProviderName -and $_.DriverProviderName -notmatch '^Microsoft' -and $_.DeviceName}|Sort-Object DeviceName -Unique|%{[pscustomobject]@{name=$_.DeviceName;firma=$_.DriverProviderName;version=$_.DriverVersion;datum=$(if($_.DriverDate){$_.DriverDate.ToString('yyyy-MM-dd')});code=0}})|ConvertTo-Json -Compress")?;
-    v.sort_by(|a, b| b.code.cmp(&a.code).then(a.name.cmp(&b.name)));
-    Ok(v)
-}
-
 fn treiber_skript(l: &str) -> String {
     format!("$ids=@({l});$s=New-Object -ComObject Microsoft.Update.Session;$r=$s.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver' and IsHidden=0\");\
                                     $c=New-Object -ComObject Microsoft.Update.UpdateColl;foreach($u in $r.Updates){{if($ids -contains $u.Identity.UpdateID){{if(-not $u.EulaAccepted){{$u.AcceptEula()}};[void]$c.Add($u);'Lade: '+$u.Title}}}};if($c.Count -eq 0){{throw 'Treiber nicht mehr verfügbar'}};\
@@ -76,12 +67,14 @@ fn treiber_skript(l: &str) -> String {
 }
 #[cfg(test)]
 pub fn echt() -> Vec<(&'static str, Erg<String>)> {
-    vec![("winget", updates_laden().map(|v| format!("{} {:?}", v.len(), v.iter().take(4).collect::<Vec<_>>()))), ("Geräte", geraete_laden().map(|v| format!("{} {:?}", v.len(), v.iter().take(3).map(|g| (g.name.clone(), g.code)).collect::<Vec<_>>()))),
+    vec![("Startzeiten", Ok(match startwerte() { Ok(v) => format!("{} {:?}", v.len(), v.iter().take(3).collect::<Vec<_>>()), Err(e) => format!("keine: {e} Ordner: {:?}", std::fs::read_dir(sys32(r"wdi\LogFiles")).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())) })), ("winget", updates_laden().map(|v| format!("{} {:?}", v.len(), v.iter().take(4).collect::<Vec<_>>()))), 
         ("Autostart", autostart_laden().map(|v| format!("{} {:?}", v.len(), v.iter().take(4).map(|a| (&a.name, a.an, a.fehlt)).collect::<Vec<_>>()))), ("Treibersuche", treiber_laden().map(|v| v.len().to_string()))]
 }
 #[cfg(test)]
 pub fn skripte() {
     let _ = (treiber_laden(), geraete_laden(), autostart_laden());
+    crate::treiber::skripte();
+    crate::platten::skripte();
     ps_schritt("t", &treiber_skript("'a','b'"));
     let a = Auto { name: "A'b".into(), befehl: String::new(), an: true, ort: Ort::Aufgabe { pfad: r"\Foo\".into() }, fehlt: false };
     let _ = (schalten(&a, true), schalten(&a, false));
@@ -144,10 +137,64 @@ pub fn schalten(a: &Auto, an: bool) -> Erg<()> {
     }
 }
 
+fn ort_text(o: &Ort) -> &'static str { match o { Ort::Reg { w: Wurzel::Hkcu, .. } => "Benutzer", Ort::Reg { .. } => "Alle Benutzer", Ort::Ordner { .. } => "Autostart-Ordner", Ort::Aufgabe { .. } => "Aufgabenplanung" } }
+/// Was Windows beim letzten Anmelden je Programm gemessen hat
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Startwert { pub exe: String, pub cpu: f64, pub mb: f64 }
+impl Startwert {
+    /// Dieselben Grenzen wie im Windows-Taskmanager
+    pub fn stufe(&self) -> (&'static str, Color32) {
+        if self.cpu > 1.0 || self.mb > 3.0 { ("hoch", SCHLECHT) } else if self.cpu >= 0.3 || self.mb >= 0.3 { ("mittel", MITTEL) } else { ("niedrig", GUT) }
+    }
+}
+pub fn startwerte_lesen(t: &str) -> Vec<Startwert> {
+    let mut v: Vec<Startwert> = vec![];
+    for p in t.split("<Process ").skip(1) {
+        let p = p.split("</Process>").next().unwrap_or("");
+        let Some(exe) = p.split_once("Name=\"").and_then(|x| x.1.split_once('"')).map(|x| x.0.replace("&amp;", "&").to_lowercase()) else { continue };
+        // <CpuUsage Units="us">12345</CpuUsage>
+        let feld = |n: &str| -> f64 {
+            let Some(x) = p.split_once(&format!("<{n}")).map(|x| x.1) else { return 0.0 };
+            let (kopf, rest) = x.split_once('>').unwrap_or(("", ""));
+            let z = rest.split('<').next().unwrap_or("").trim().parse::<f64>().unwrap_or(0.0);
+            let k = kopf.to_lowercase();
+            z * if k.contains("\"us\"") { 1e-6 } else if k.contains("\"ms\"") { 1e-3 } else if k.contains("\"kb\"") { 1024.0 } else { 1.0 }
+        };
+        let (cpu, mb) = (feld("CpuUsage"), feld("DiskUsage") / 1048576.0);
+        match v.iter_mut().find(|x| x.exe == exe) { Some(x) => { x.cpu += cpu; x.mb += mb; } None => v.push(Startwert { exe, cpu, mb }) }
+    }
+    v
+}
+fn startwerte() -> Erg<Vec<Startwert>> {
+    let o = sys32(r"wdi\LogFiles\StartupInfo");
+    let n = std::fs::read_dir(&o).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))).max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+    let Some(n) = n else { return Err("Windows hat auf diesem PC noch keine Startzeiten aufgezeichnet. Nach dem nächsten Neustart sollten sie da sein.".into()) };
+    Ok(startwerte_lesen(&entziffern(&std::fs::read(n.path()).map_err(txt)?)))
+}
+/// merkt sich das Ergebnis, damit die Tabelle nicht ständig auf die Platte schaut
+fn merken(k: &str, f: impl Fn() -> Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<std::path::PathBuf>>>> = std::sync::OnceLock::new();
+    let m = M.get_or_init(Default::default);
+    if let Some(x) = sperre(m).get(k) { return x.clone(); }
+    let x = f();
+    sperre(m).insert(k.into(), x.clone());
+    x
+}
+fn exe_von(b: &str) -> Option<std::path::PathBuf> { merken(b, || crate::programme::zerlegen(b, |x| x.is_file()).map(|x| x.0)) }
+fn startwert_von(a: &Auto, w: &[Startwert]) -> Option<Startwert> {
+    let e = match &a.ort { Ort::Ordner { pfad, .. } => merken(&pfad.display().to_string(), || crate::jagd::lnk_ziel(pfad))?, _ => exe_von(&a.befehl)? };
+    let e = e.display().to_string().to_lowercase();
+    w.iter().find(|s| s.exe == e || !s.exe.contains('\\') && e.ends_with(&format!(r"\{}", s.exe))).cloned()
+}
+
 // ------------------------------------------------------------------ Seite
 #[derive(Default)]
 pub struct SeiteUpdates {
-    tab: usize,
+    pub tab: usize,
+    pub ansicht: crate::treiber::Ansicht,
+    ger_neu: bool,
+    pub start: Laden<Vec<Startwert>>,
+    sort: Option<(usize, bool)>,
     pub upd: Laden<Vec<Upd>>,
     wahl: HashSet<String>,
     alle_zeigen: bool,
@@ -185,7 +232,7 @@ impl SeiteUpdates {
                         if ui.button("Alle auswählen").clicked() { self.wahl = v.iter().filter(|u| !u.id.contains('…')).map(|u| u.id.clone()).collect(); }
                     });
                 });
-                if let Some(f) = &self.upd.fehler { hinweis(ui, SCHLECHT, f); }
+                if let Some(f) = &self.upd.fehler { fehler(ui, f); }
                 if !g.opt.ausgeblendet.is_empty() {
                     if ui.horizontal(|ui| ui.add(Button::new(format!("{} ausgeblendet {}", g.opt.ausgeblendet.len(), if self.alle_zeigen { "(zuklappen)" } else { "(ansehen)" })).frame(false)).clicked()).inner { self.alle_zeigen = !self.alle_zeigen; }
                     if self.alle_zeigen {
@@ -238,17 +285,22 @@ impl SeiteUpdates {
                     });
                 });
                 leise(ui, "Quelle ist ausschließlich Windows Update. Grafiktreiber von NVIDIA kommen aktueller über die NVIDIA App.");
-                if let Some(f) = &self.trb.fehler { hinweis(ui, SCHLECHT, f); }
-                egui_tabelle(ui, "trb", &[Column::exact(34.0), Column::remainder().clip(true), Column::initial(180.0).clip(true), Column::initial(100.0), Column::initial(90.0)])
-                    .header(26.0, |mut h| for t in ["", "Treiber", "Hersteller", "Datum", "Größe"] { h.col(|ui| { ui.label(fett(t, 13.0)); }); })
-                    .body(|b| b.rows(30.0, v.len(), |mut r| {
-                        let u = &v[r.index()];
-                        r.col(|ui| haken(ui, &mut self.trb_wahl, &u.id, true));
-                        r.col(|ui| { ui.add(Label::new(&u.titel).truncate()); });
-                        r.col(|ui| { ui.label(u.firma.as_deref().unwrap_or("")); });
-                        r.col(|ui| { ui.label(u.datum.as_deref().unwrap_or("")); });
-                        r.col(|ui| { ui.label(format!("{} MB", zahl(u.mb, 0))); });
-                    }));
+                if let Some(f) = &self.trb.fehler { fehler(ui, f); }
+                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| for (gr_, sy, t, u) in crate::treiber::GRUPPEN {
+                    let m: Vec<&Treiber> = v.iter().filter(|x| crate::treiber::gruppe_von_titel(&x.titel) == *gr_).collect();
+                    if m.is_empty() { continue; }
+                    crate::treiber::gruppenkopf(ui, *sy, t, u, &format!("{} Treiber", m.len()), true, false);
+                    ui.push_id(gr_, |ui| egui_extras::TableBuilder::new(ui).striped(true).vscroll(false).cell_layout(Layout::left_to_right(Align::Center))
+                        .column(Column::exact(34.0)).column(Column::remainder().clip(true)).column(Column::exact(180.0).clip(true)).column(Column::exact(100.0)).column(Column::exact(80.0))
+                        .body(|b| b.rows(30.0, m.len(), |mut r| {
+                            let u = m[r.index()];
+                            r.col(|ui| haken(ui, &mut self.trb_wahl, &u.id, true));
+                            r.col(|ui| { ui.add(Label::new(&u.titel).truncate()); });
+                            r.col(|ui| { ui.label(u.firma.as_deref().unwrap_or("")); });
+                            r.col(|ui| { ui.label(u.datum.as_deref().unwrap_or("")); });
+                            r.col(|ui| { ui.label(format!("{} MB", zahl(u.mb, 0))); });
+                        })));
+                });
             }
             _ => {
                 self.ger.pruef();
@@ -256,21 +308,18 @@ impl SeiteUpdates {
                 let v = self.ger.da.clone().unwrap_or_default();
                 let kaputt = v.iter().filter(|x| x.code != 0).count();
                 if self.ger.laeuft() { ui.horizontal(|ui| { ui.spinner(); ui.label("Treiber werden gelesen …"); }); }
-                else if let Some(f) = &self.ger.fehler { hinweis(ui, SCHLECHT, f); }
+                else if let Some(f) = &self.ger.fehler { fehler(ui, f); }
                 else if kaputt == 0 { hinweis(ui, GUT, "Alle Geräte arbeiten laut Windows richtig."); }
-                else { hinweis(ui, MITTEL, &format!("{kaputt} Geräte melden ein Problem. Sie stehen oben in der Liste.")); }
-                egui_tabelle(ui, "ger", &[Column::remainder().clip(true), Column::initial(200.0).clip(true), Column::initial(130.0).clip(true), Column::initial(100.0), Column::initial(160.0)])
-                    .header(26.0, |mut h| for t in ["Gerät", "Hersteller", "Version", "Datum", "Zustand"] { h.col(|ui| { ui.label(fett(t, 13.0)); }); })
-                    .body(|b| b.rows(28.0, v.len(), |mut r| {
-                        let u = &v[r.index()];
-                        for t in [&u.name, &u.firma, &u.version, &u.datum] { r.col(|ui| { ui.add(Label::new(t.as_deref().unwrap_or("")).truncate()); }); }
-                        r.col(|ui| match u.code { 0 => marke(ui, "in Ordnung", GUT), 22 => marke(ui, "deaktiviert", MITTEL), 28 => marke(ui, "Treiber fehlt", SCHLECHT), c => marke(ui, &format!("Fehlercode {c}"), SCHLECHT) });
-                    }));
+                
+                self.ansicht.zeigen(ui, g, &v);
+                if self.ansicht.lief && laeuft { self.ansicht.lief = false; self.ger_neu = true; }
+                if self.ger_neu && !laeuft { self.ger_neu = false; self.ger.start(|_| geraete_laden()); }
+                if self.ansicht.zu_updates { self.ansicht.zu_updates = false; self.tab = 1; self.trb.start(|_| treiber_laden()); }
             }
         }
     }
     pub fn autostart(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        kopf(ui, "Autostart", "Was mit Windows startet. Ausschalten löscht nichts und lässt sich jederzeit zurücknehmen.");
+        kopf(ui, "Autostart", "Was mit Windows startet und wie stark es das Hochfahren bremst. Ausschalten löscht nichts.");
         self.auto.pruef();
         if self.auto.nie() { self.auto.start(|_| autostart_laden()); }
         if let Some(r) = self.schalt.as_ref().and_then(|j| j.fertig()) {
@@ -284,17 +333,53 @@ impl SeiteUpdates {
             if self.auto.laeuft() || self.schalt.is_some() { ui.spinner(); }
             leise(ui, format!("{} von {} aktiv", v.iter().filter(|a| a.an).count(), v.len()));
         });
-        if let Some(f) = &self.auto.fehler { hinweis(ui, SCHLECHT, f); }
+        if let Some(f) = &self.auto.fehler { fehler(ui, f); }
+        self.start.pruef();
+        if self.start.nie() { self.start.start(|_| startwerte()); }
+        let w = self.start.da.clone().unwrap_or_default();
+        let mut z: Vec<(Auto, Option<Startwert>)> = v.drain(..).map(|a| { let s = startwert_von(&a, &w); (a, s) }).collect();
+        let an: Vec<&(Auto, Option<Startwert>)> = z.iter().filter(|x| x.0.an).collect();
+        let ges: f64 = an.iter().filter_map(|x| x.1.as_ref()).map(|s| s.cpu).sum();
+        let groesste = an.iter().filter_map(|x| x.1.as_ref().map(|s| (s.cpu, x.0.name.clone()))).max_by(|a, b| a.0.total_cmp(&b.0));
+        let b = spaltenbreite(ui, 3);
+        ui.horizontal(|ui| for (t, x) in [("Starten mit", format!("{} Programme", an.len())), ("CPU-Zeit zusammen", if ges > 0.0 { format!("{} Sekunden", zahl(ges, 1)) } else { "nicht gemessen".into() }), ("Größte Bremse", groesste.map(|g| g.1).unwrap_or("nicht gemessen".into()))] {
+            let (r, _) = ui.allocate_exact_size(vec2(b, 62.0), Sense::hover());
+            let st = ui.visuals().widgets.noninteractive.bg_stroke;
+            ui.painter().rect(r, 11.0, kartenfarbe(ui), st, StrokeKind::Inside);
+            let mut k = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(14.0, 8.0))).layout(Layout::top_down(Align::LEFT)));
+            k.spacing_mut().item_spacing.y = 2.0;
+            leise(&mut k, t);
+            k.add(Label::new(fett(x, 17.0)).truncate());
+        });
+        ui.add_space(4.0);
+        let mut sort = self.sort.unwrap_or((2, true));
+        z.sort_by(|a, b| {
+            let m = |x: &(Auto, Option<Startwert>)| x.1.as_ref().map(|s| (s.cpu, s.mb)).unwrap_or((-1.0, -1.0));
+            let o = match sort.0 { 0 => a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()), 1 => a.0.an.cmp(&b.0.an), 4 => m(a).1.total_cmp(&m(b).1), 5 => ort_text(&a.0.ort).cmp(ort_text(&b.0.ort)), 2 => m(a).0.max(m(a).1 / 3.0).total_cmp(&m(b).0.max(m(b).1 / 3.0)), _ => m(a).0.total_cmp(&m(b).0) };
+            (if sort.1 { o.reverse() } else { o }).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()))
+        });
+        let max = z.iter().filter_map(|x| x.1.as_ref()).map(|s| s.cpu).fold(1.5, f64::max);
         let mut neu = None;
-        egui_tabelle(ui, "auto", &[Column::exact(56.0), Column::initial(270.0).clip(true), Column::remainder().clip(true), Column::initial(140.0)])
-            .header(26.0, |mut h| for t in ["Aktiv", "Name", "Befehl", "Woher"] { h.col(|ui| { ui.label(fett(t, 13.0)); }); })
-            .body(|b| b.rows(32.0, v.len(), |mut r| {
-                let a = &mut v[r.index()];
+        let h = ui.available_height() - 30.0;
+        ui.allocate_ui(vec2(ui.available_width(), h), |ui| egui_tabelle(ui, "auto", &[Column::remainder().at_least(240.0).clip(true), Column::exact(60.0), Column::initial(190.0), Column::initial(90.0), Column::initial(90.0), Column::initial(140.0)])
+            .header(28.0, |mut h| for (i, t) in ["Programm", "An", "Auswirkung", "CPU-Zeit", "Gelesen", "Woher"].iter().enumerate() { h.col(|ui| sortkopf(ui, t, i, &mut sort, (1..5).contains(&i))); })
+            .body(|b| b.rows(34.0, z.len(), |mut r| {
+                let (a, s) = &mut z[r.index()];
+                r.col(|ui| { g.sym.zeigen(ui, &exe_von(&a.befehl).map(|e| e.display().to_string()).unwrap_or_default(), &a.name, 20.0); ui.add(Label::new(&a.name).truncate()).on_hover_text(&a.befehl); if a.fehlt { marke(ui, "Datei fehlt", MITTEL); } });
                 r.col(|ui| ui.add_enabled_ui(self.schalt.is_none() && !self.auto.laeuft(), |ui| if schalter(ui, &mut a.an).changed() { neu = Some(a.clone()); }).inner);
-                r.col(|ui| { ui.add(Label::new(&a.name).truncate()); if a.fehlt { marke(ui, "Datei fehlt", MITTEL); } });
-                r.col(|ui| { let c = schwach(ui); ui.add(Label::new(RichText::new(&a.befehl).color(c)).truncate()); });
-                r.col(|ui| { ui.label(match a.ort { Ort::Reg { w: Wurzel::Hkcu, .. } => "Benutzer", Ort::Reg { .. } => "Alle Benutzer", Ort::Ordner { .. } => "Autostart-Ordner", Ort::Aufgabe { .. } => "Aufgabenplanung" }); });
-            }));
+                match s {
+                    Some(s) => {
+                        let (t, c) = s.stufe();
+                        r.col(|ui| { balken(ui, (s.cpu / max).max(0.03) as f32, 80.0, 8.0, c); marke(ui, t, c); });
+                        r.col(|ui| { ui.label(format!("{} s", zahl(s.cpu, 1))); });
+                        r.col(|ui| { ui.label(format!("{} MB", zahl(s.mb, if s.mb < 10.0 { 1 } else { 0 }))); });
+                    }
+                    None => { r.col(|ui| { leise(ui, "nicht gemessen"); }); r.col(|ui| { leise(ui, "–"); }); r.col(|ui| { leise(ui, "–"); }); }
+                }
+                r.col(|ui| { leise(ui, ort_text(&a.ort)); });
+            })));
+        self.sort = Some(sort);
+        if let Some(f) = &self.start.fehler { leise(ui, f); } else { leise(ui, "Gemessen von Windows beim letzten Hochfahren. Ausgeschaltete und neue Einträge haben noch keine Werte."); }
         if let Some(a) = neu {
             let an = a.an;
             if let Some(d) = &mut self.auto.da { if let Some(x) = d.iter_mut().find(|x| x.name == a.name && x.ort == a.ort) { x.an = an; } }
@@ -331,6 +416,13 @@ mod tests {
         assert_eq!(v[0], Upd { name: "Mozilla Firefox (de)".into(), id: "Mozilla.Firefox".into(), alt: "145.0".into(), neu: "146.0.1".into(), quelle: "winget".into() });
         assert_eq!((v[1].name.as_str(), v[3].id.as_str()), ("Grüße Tool", "Discord.Discord"));
         assert!(winget_tabelle("Kein installiertes Paket gefunden.\n").is_empty());
+    }
+    #[test]
+    fn startzeiten() {
+        let t = r#"<?xml version="1.0" encoding="UTF-16"?><StartupData><Process Name="C:\A &amp; B\x.exe" PID="1" StartedInTraceSec="3.1"><StartTime>1</StartTime><DiskUsage Units="bytes">4194304</DiskUsage><CpuUsage Units="us">250000</CpuUsage></Process><Process Name="C:\y.exe" PID="2"><DiskUsage Units="bytes">0</DiskUsage><CpuUsage Units="us">1500000</CpuUsage></Process><Process Name="C:\y.exe" PID="3"><CpuUsage Units="us">500000</CpuUsage></Process></StartupData>"#;
+        let v = startwerte_lesen(t);
+        assert_eq!(v, [Startwert { exe: r"c:\a & b\x.exe".into(), cpu: 0.25, mb: 4.0 }, Startwert { exe: r"c:\y.exe".into(), cpu: 2.0, mb: 0.0 }]);
+        assert_eq!((v[0].stufe().0, Startwert { cpu: 0.4, ..Default::default() }.stufe().0, Startwert::default().stufe().0), ("hoch", "mittel", "niedrig"));
     }
     #[test]
     fn autostart_schalten() {

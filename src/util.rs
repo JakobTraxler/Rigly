@@ -281,7 +281,19 @@ pub fn ps_json<T: serde::de::DeserializeOwned>(skript: &str) -> Erg<Vec<T>> {
     if s.is_empty() {
         return Ok(vec![]);
     }
-    if s.starts_with('[') { serde_json::from_str(s) } else { serde_json::from_str::<T>(s).map(|x| vec![x]) }
+    // Leere Ergebnisse schreibt PowerShell als {} statt null
+    fn leer(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) if m.is_empty() => *v = serde_json::Value::Null,
+            serde_json::Value::Object(m) => m.values_mut().for_each(leer),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(leer),
+            _ => {}
+        }
+    }
+    let mut v: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("Antwort von Windows nicht lesbar: {e}"))?;
+    leer(&mut v);
+    if !v.is_array() { v = serde_json::Value::Array(vec![v]); }
+    serde_json::from_value(v)
         .map_err(|e| format!("Antwort von Windows nicht lesbar: {e}"))
 }
 pub fn oeffnen(p: impl AsRef<OsStr>) {

@@ -1,5 +1,27 @@
 # Versionen
 
+## 0.4.0
+
+**Programme**
+- Deinstallieren läuft jetzt Schritt für Schritt: vorbereiten, suchen, Registry, Dateien, fertig. Die Suche gibt es in drei Stufen, danach lässt sich nochmal durchsuchen
+- Jagdmodus: Fadenkreuz auf ein Fenster oder Desktop-Symbol ziehen, und Rigly findet das Programm dazu
+- Windows-Apps zeigen ihre Größe samt eigenen Daten. Entfernen klappt auch, wenn der Store die App inzwischen aktualisiert hat
+- Installierte Treiber sind nach Gruppen sortiert und lassen sich neu installieren, ersetzen und zurückholen. Speicher- und Systemtreiber sind gesperrt
+- Autostart zeigt, wie stark jedes Programm das Hochfahren bremst
+
+**Speicher und Laufwerke**
+- Neue Speicherverwaltung mit Laufwerken, Kategorien und großen Ordnern als Flächen
+- Neue Datenträgerverwaltung: überprüfen, einteilen, formatieren (FAT32 auch über 32 GB), leeren, Low-Level-Format (sicher löschen). Das Laufwerk mit Windows ist gesperrt
+
+**Leistung**
+- Taskmanager mit neuem Reiter „Leistung“: Wer nutzt Prozessor, Grafikkarte, Arbeitsspeicher, Datenträger und Strom?
+- Drei Modi: Energie sparen, Ausbalanciert, Volle Leistung
+- Tests & Benchmarks: die ganze Hardware auf einen Blick, mit Tempo-Tests, „Alles testen“ und früheren Ergebnissen
+
+**Allgemein**
+- Fehlermeldungen lassen sich mit einem Klick kopieren
+- Menü neu geordnet, Geräteinformationen mit Bildern
+
 ## 0.3.0
 
 - Neues Icon

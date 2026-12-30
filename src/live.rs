@@ -98,6 +98,9 @@ pub struct Volumen {
 pub struct Verlauf {
     pub cpu: VecDeque<f32>,
     pub ram: VecDeque<f32>,
+    /// Lesen und Schreiben aller Programme in Byte je Sekunde, Leistung aller Programme in Watt
+    pub io: VecDeque<f32>,
+    pub prog_watt: VecDeque<f32>,
     pub cpu_temp: VecDeque<f32>,
     /// je Karte: Last und Temperatur
     pub gpus: Vec<(VecDeque<f32>, VecDeque<f32>)>,
@@ -290,6 +293,10 @@ impl Live {
                 let (r, s) = d.netze.iter().fold((0.0, 0.0), |a, n| (a.0 + n.rein as f32, a.1 + n.raus as f32));
                 dazu(&mut d.v.cpu, c);
                 dazu(&mut d.v.ram, ram);
+                let io = d.prozesse.iter().map(|p| p.lesen + p.schreiben).sum::<u64>() as f32;
+                dazu(&mut d.v.io, io);
+                let w = d.strom.programme.unwrap_or(0.0);
+                dazu(&mut d.v.prog_watt, w);
                 dazu(&mut d.v.rein, r);
                 dazu(&mut d.v.raus, s);
                 if let Some(t) = ct {

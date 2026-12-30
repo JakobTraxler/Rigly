@@ -5,6 +5,7 @@ use crate::util::*;
 use crate::{Gemeinsam, Seite};
 use eframe::egui::{self, *};
 use egui_extras::Column;
+use std::collections::VecDeque;
 
 #[derive(Default)]
 pub struct SeiteLive {
@@ -15,6 +16,10 @@ pub struct SeiteLive {
     offen: std::collections::HashSet<u32>,
     verb: Laden<Vec<crate::windows_seite::Verbindung>>,
     netz_suche: String,
+    pub tab: usize,
+    pub was: usize,
+    takt: u64,
+    verlauf: std::collections::HashMap<u32, [std::collections::VecDeque<f32>; 5]>,
 }
 pub fn grad(t: Option<f32>) -> String {
     t.map(|t| format!("{t:.0} °C")).unwrap_or("–".into())
@@ -80,6 +85,8 @@ impl SeiteLive {
     pub fn prozesse(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         let d = sperre(&g.live.d).clone();
         kopf(ui, "Taskmanager", &format!("{} Prozesse · CPU {:.0} % · {} RAM belegt · CPU {} · GPU {}", d.prozesse.len(), d.cpu, gib(d.ram_belegt), grad(d.cpu_temp), grad(d.gpus.iter().filter_map(|g| g.temp).reduce(f32::max))));
+        reiter(ui, &mut self.tab, &[(0, "Programme"), (1, "Leistung")]);
+        if self.tab == 1 { return self.leistung(ui, g, &d); }
         for p in d.prozesse.iter().filter(|p| p.haengt).take(3) {
             let c = SCHLECHT;
             Frame::new().fill(c.gamma_multiply(0.14)).stroke(Stroke::new(1.0, c.gamma_multiply(0.5))).corner_radius(8).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
@@ -184,6 +191,76 @@ impl SeiteLive {
             }));
         self.sort = Some(sort);
         if let Some((p, b)) = ende { self.ende(g, &d, &p, b); }
+    }
+    /// Wer nutzt gerade wie viel? Oben die Bauteile, darunter die Programme als Balken
+    fn leistung(&mut self, ui: &mut Ui, g: &mut Gemeinsam, d: &Daten) {
+        let z = gruppieren(&d.prozesse, &windir().to_string_lossy());
+        // eigener kurzer Verlauf je Programm
+        if d.takt != self.takt {
+            self.takt = d.takt;
+            for x in &z { let v = self.verlauf.entry(x.haupt.pid).or_default(); for (i, w) in [x.cpu, x.gpu, x.ram as f32, x.io as f32, x.watt.unwrap_or(0.0)].into_iter().enumerate() { dazu(&mut v[i], w); } }
+            self.verlauf.retain(|p, _| z.iter().any(|x| x.haupt.pid == *p));
+        }
+        let ak = akzent(ui);
+        let io: u64 = d.prozesse.iter().map(|p| p.lesen + p.schreiben).sum();
+        let gi = d.gpus.iter().position(|g| g.nvidia).unwrap_or(0);
+        let leer = Default::default();
+        let gv = d.v.gpus.get(gi).map(|x| &x.0).unwrap_or(&leer);
+        let gl = d.gpus.iter().map(|g| g.last).fold(0.0, f32::max);
+        let max_io = d.v.io.iter().copied().fold(20e6, f32::max);
+        let max_w = d.v.prog_watt.iter().copied().fold(20.0, f32::max);
+        const TUERKIS: Color32 = Color32::from_rgb(30, 150, 160);
+        let t: [(&str, String, String, &VecDeque<f32>, f32, Color32); 5] = [
+            ("Prozessor", format!("{:.0} %", d.cpu), d.cpu_temp.map(|t| format!("{t:.0} °C")).unwrap_or_default(), &d.v.cpu, 100.0, ak),
+            ("Grafikkarte", format!("{gl:.0} %"), d.gpus.get(gi).and_then(|g| g.temp).map(|t| format!("{t:.0} °C")).unwrap_or_default(), gv, 100.0, BLAU),
+            ("Arbeitsspeicher", gib(d.ram_belegt), format!("von {}", gib(d.ram_ges)), &d.v.ram, 100.0, GUT),
+            ("Datenträger", rate(io as f64), "gesamt".into(), &d.v.io, max_io, MITTEL),
+            ("Strom", d.strom.programme.map(|w| format!("{} W", zahl(w as f64, 0))).unwrap_or("–".into()), "geschätzt".into(), &d.v.prog_watt, max_w, TUERKIS),
+        ];
+        let b = spaltenbreite(ui, 5);
+        ui.horizontal(|ui| for (i, (n, w, u, v, m, c)) in t.iter().enumerate() {
+            if wahlkarte(ui, self.was == i, None, vec2(b, 128.0), |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let s = schwach(ui);
+                ui.label(RichText::new(*n).size(13.0).color(s));
+                ui.horizontal(|ui| { ui.label(fett(w, 18.0)); ui.label(RichText::new(u).size(12.0).color(s)); });
+                kurve(ui, &[(v, *c)], *m, vec2(ui.available_width(), 50.0));
+            }).clicked() { self.was = i; }
+        });
+        ui.add_space(6.0);
+        let wert = |x: &Zeile| match self.was { 0 => x.cpu, 1 => x.gpu, 2 => x.ram as f32, 3 => x.io as f32, _ => x.watt.unwrap_or(0.0) };
+        let text = |w: f32| match self.was { 0 | 1 => format!("{} %", zahl(w as f64, 1)), 2 => gib(w as u64), 3 => rate(w as f64), _ => format!("{} W", zahl(w as f64, 1)) };
+        let mut v: Vec<&Zeile> = z.iter().filter(|x| wert(x) > [0.05, 0.05, 1e7, 1.0, 0.05][self.was]).collect();
+        v.sort_by(|a, b| wert(b).total_cmp(&wert(a)));
+        ui.horizontal(|ui| {
+            ui.label(fett(["Wer nutzt den Prozessor?", "Wer nutzt die Grafikkarte?", "Wer belegt den Arbeitsspeicher?", "Wer liest und schreibt?", "Wer braucht Strom?"][self.was], 16.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| leise(ui, "letzte 2 Minuten"));
+        });
+        if v.is_empty() { leise(ui, if self.was == 4 && d.strom.programme.is_none() { "Rigly kennt die CPU-Leistung noch nicht. Dafür unter „Sensoren & Zustand“ den Sensortreiber einrichten." } else { "Gerade nutzt kein Programm etwas davon." }); }
+        let max = v.first().map(|x| wert(x)).unwrap_or(1.0).max(0.001);
+        let farbe = t[self.was].5;
+        let mut ende = None;
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for x in v.iter().take(40) {
+                let (r, a) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                ui.painter().rect_filled(r, 8.0, if a.hovered() { ui.visuals().widgets.hovered.weak_bg_fill } else { kartenfarbe(ui) });
+                let mut k = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 4.0))).layout(Layout::left_to_right(Align::Center)));
+                let b = k.available_width();
+                g.sym.zeigen(&mut k, &x.haupt.exe.as_ref().map(|e| e.display().to_string()).unwrap_or_default(), &x.haupt.name, 22.0);
+                let n = b * 0.27;
+                k.allocate_ui_with_layout(vec2(n, 36.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(n); ui.add(Label::new(if x.teile.len() > 1 { format!("{} ({})", x.haupt.name, x.teile.len()) } else { x.haupt.name.clone() }).truncate()).on_hover_text(&x.haupt.titel); });
+                balken(&mut k, wert(x) / max, b * 0.34, 10.0, farbe);
+                k.allocate_ui_with_layout(vec2(94.0, 36.0), Layout::right_to_left(Align::Center), |ui| { ui.set_min_width(94.0); ui.label(fett(text(wert(x)), 14.5)); });
+                if let Some(h) = self.verlauf.get(&x.haupt.pid) { let w = k.available_width(); kurve(&mut k, &[(&h[self.was], farbe)], h[self.was].iter().copied().fold(max * 0.5, f32::max), vec2(w, 32.0)); }
+                a.context_menu(|ui| {
+                    ui.set_min_width(190.0);
+                    if ui.add_enabled(!kritisch(&x.haupt), Button::new("Beenden")).clicked() { ende = Some(x.haupt.clone()); ui.close(); }
+                    if let Some(e) = &x.haupt.exe { if ui.button("Dateipfad öffnen").clicked() { zeigen(e); ui.close(); } }
+                });
+            }
+        });
+        if let Some(p) = ende { self.ende(g, d, &p, true); }
     }
     fn ende(&mut self, g: &mut Gemeinsam, d: &Daten, p: &Proz, mit: bool) {
         let v = if mit { baum(&d.prozesse, p.pid) } else { vec![p.clone()] };
@@ -338,7 +415,7 @@ impl SeiteLive {
             suchfeld(ui, &mut self.netz_suche, "Programm oder Adresse");
             if ui.button("Neu laden").clicked() { self.verb.start(|_| crate::windows_seite::verbindungen()); }
         });
-        if let Some(f) = &self.verb.fehler { hinweis(ui, SCHLECHT, f); }
+        if let Some(f) = &self.verb.fehler { fehler(ui, f); }
         let q = self.netz_suche.to_lowercase();
         let v: Vec<_> = self.verb.da.iter().flatten().map(|v| (v, d.prozesse.iter().find(|p| p.pid == v.pid).map(|p| p.name.as_str()).unwrap_or("–"))).filter(|(v, n)| q.is_empty() || n.to_lowercase().contains(&q) || v.fern.contains(&q)).collect();
         egui_tabelle(ui, "verb", &[Column::remainder().at_least(180.0).clip(true), Column::initial(70.0), Column::initial(230.0).clip(true), Column::initial(260.0).clip(true), Column::initial(120.0)])

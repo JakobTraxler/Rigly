@@ -1,12 +1,16 @@
 #![windows_subsystem = "windows"]
+mod assistent;
 mod aufraeumen;
 #[cfg(feature = "demo")]
 mod demo;
 mod gpu;
 mod hw;
 mod icons;
+mod jagd;
 mod leistung;
 mod live;
+mod modus;
+mod platten;
 mod programme;
 mod reg;
 mod s_live;
@@ -14,6 +18,7 @@ mod start;
 mod strom;
 mod selbst;
 mod tests_hw;
+mod treiber;
 mod uebersicht;
 mod ui;
 mod updates;
@@ -25,14 +30,14 @@ use ui::*;
 use util::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Seite { Uebersicht, Prozesse, Sensoren, Hardware, Programme, Updates, Autostart, Speicher, Doppelte, Registry, Reparatur, Entruempeln, Energie, Netzwerk, Tests, Einstellungen }
+pub enum Seite { Uebersicht, Prozesse, Sensoren, Hardware, Programme, Updates, Autostart, Speicher, Platten, Doppelte, Registry, Reparatur, Entruempeln, Energie, Netzwerk, Tests, Einstellungen }
 use Seite::*;
 const MENUE: &[(&str, &[(Seite, Sym, &str, &str)])] = &[
     ("", &[(Uebersicht, Sym::Haus, "Übersicht", "uebersicht")]),
-    ("ÜBERWACHEN", &[(Prozesse, Sym::Prozesse, "Taskmanager", "prozesse"), (Sensoren, Sym::Sensor, "Sensoren & Zustand", "sensoren"), (Energie, Sym::Akku, "Akku & Energie", "energie"), (Hardware, Sym::Chip, "Hardware", "hardware"), (Netzwerk, Sym::Netz, "Netzwerk", "netzwerk")]),
+    ("ÜBERWACHEN", &[(Prozesse, Sym::Prozesse, "Taskmanager", "prozesse"), (Sensoren, Sym::Sensor, "Sensoren & Zustand", "sensoren"), (Energie, Sym::Akku, "Akku & Energie", "energie"), (Netzwerk, Sym::Netz, "Netzwerk", "netzwerk"), (Tests, Sym::Test, "Tests & Benchmarks", "tests")]),
     ("PROGRAMME", &[(Programme, Sym::Paket, "Deinstallieren", "programme"), (Updates, Sym::Update, "Updates & Treiber", "updates"), (Autostart, Sym::Start, "Autostart", "autostart")]),
-    ("AUFRÄUMEN", &[(Speicher, Sym::Platte, "Speicher", "speicher"), (Doppelte, Sym::Doppelt, "Doppelte Dateien", "doppelte"), (Registry, Sym::Registry, "Registry", "registry")]),
-    ("WINDOWS", &[(Reparatur, Sym::Schluessel, "Reparatur & Abstürze", "reparatur"), (Entruempeln, Sym::Schild, "Entrümpeln", "entruempeln"), (Tests, Sym::Test, "Tests", "tests")]),
+    ("AUFRÄUMEN", &[(Speicher, Sym::Kuchen, "Speicherverwaltung", "speicher"), (Platten, Sym::Platte, "Datenträgerverwaltung", "platten"), (Doppelte, Sym::Doppelt, "Doppelte Dateien", "doppelte"), (Registry, Sym::Registry, "Registry", "registry"), (Entruempeln, Sym::Schild, "Entrümpeln", "entruempeln")]),
+    ("WINDOWS", &[(Reparatur, Sym::Schluessel, "Reparatur & Abstürze", "reparatur"), (Hardware, Sym::Info, "Geräteinformationen", "hardware")]),
 ];
 
 /// Rückfrage vor allem, was etwas verändert
@@ -79,8 +84,11 @@ pub struct Gemeinsam {
     pub meldung: Option<(String, bool, f64)>,
     pub opt: Optionen,
     pub gehe: Option<Seite>,
+    /// vom Jagdmodus bestätigt: dieses Programm deinstallieren
+    pub weg: Option<programme::Prg>,
     pub zeit: f64,
     pub lief: bool,
+    pub nach_groesse: bool,
     pub sym: icons::Symbole,
     /// gefundene Programm-Updates, None = noch nicht gesucht
     pub zahl_updates: Option<usize>,
@@ -113,9 +121,12 @@ struct App {
     au: aufraeumen::SeiteAufraeumen,
     wi: windows_seite::SeiteWindows,
     te: tests_hw::SeiteTests,
+    pl: platten::SeitePlatten,
     neu: Laden<selbst::Ergebnis>,
     neu_spaeter: bool,
     neu_von_hand: bool,
+    jagd: Option<jagd::Jagd>,
+    jagd_aus: Option<Job<()>>,
     ohne: Option<Job<()>>,
     ohne_an: bool,
     bilder: u32,
@@ -130,9 +141,9 @@ impl App {
         #[allow(unused_mut)]
         let mut a = Self {
             seite: Uebersicht,
-            g: Gemeinsam { live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, zeit: 0.0, lief: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
-            ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(),
-            neu: Default::default(), neu_spaeter: false, neu_von_hand: false, ohne: None, ohne_an: start::an(), bilder: 0,
+            g: Gemeinsam { live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, weg: None, zeit: 0.0, lief: false, nach_groesse: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
+            ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(), pl: Default::default(),
+            neu: Default::default(), neu_spaeter: false, neu_von_hand: false, jagd: None, jagd_aus: None, ohne: None, ohne_an: start::an(), bilder: 0,
             #[cfg(feature = "demo")]
             foto: Default::default(),
         };
@@ -170,10 +181,10 @@ impl App {
         ui.add_space(8.0);
         let haenger = sperre(&self.g.live.d).prozesse.iter().filter(|p| p.haengt).count();
         ScrollArea::vertical().max_height(ui.available_height() - 44.0).auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = 1.0;
             for (gr, p) in MENUE {
                 if !gr.is_empty() {
-                    ui.add_space(9.0);
+                    ui.add_space(5.0);
                     let c = schwach(ui);
                     ui.horizontal(|ui| { ui.add_space(10.0); ui.label(RichText::new(*gr).size(11.0).color(c)); });
                 }
@@ -266,18 +277,49 @@ impl App {
         macro_rules! v { ($l:expr, $f:expr) => { $l.pruef(); if $l.laeuft() { n += 1; } else if $l.nie() && n < 2 { $l.start($f); n += 1; } } }
         v!(self.pr.liste, |_| Ok(programme::liste()));
         v!(self.up.auto, |_| updates::autostart_laden());
-        v!(self.wi.plan, |_| windows_seite::plaene());
+        v!(self.wi.modus, |_| modus::lesen());
         v!(self.wi.hw, |_| windows_seite::hardware_laden());
         v!(self.up.upd, |_| updates::updates_laden());
         v!(self.pr.apps, |_| programme::apps_laden());
         v!(self.wi.erg, |_| windows_seite::ereignisse());
-        v!(self.up.ger, |_| updates::geraete_laden());
+        v!(self.up.ger, |_| treiber::geraete_laden());
         v!(self.au.kat, aufraeumen::messen);
         v!(self.au.down, aufraeumen::downloads_laden);
         v!(self.wi.pkt, |_| windows_seite::punkte());
         let _ = n;
         self.pr.nachmessen();
         self.g.zahl_updates = if self.up.upd.frisch { self.up.upd.da.as_ref().map(|v| v.iter().filter(|u| !updates::versteckt(u, &self.g.opt.ausgeblendet)).count()) } else { None };
+    }
+    /// Jagdmodus: Rigly ist währenddessen nur eine kleine Leiste. true = nichts anderes zeichnen
+    fn jagen(&mut self, ui: &mut Ui) -> bool {
+        if self.pr.jagen { self.pr.jagen = false; self.jagd = Some(Default::default()); }
+        if self.jagd_aus.as_ref().is_some_and(|j| j.fertig().is_some()) { self.jagd_aus = None; self.up.auto.start(|_| updates::autostart_laden()); }
+        let Some(j) = &mut self.jagd else { return false };
+        let mut prg = self.pr.liste.da.clone().unwrap_or_default();
+        for p in &mut prg { p.groesse = self.pr.groesse(p); }
+        let (apps, auto) = (self.pr.apps.da.clone().unwrap_or_default(), self.up.auto.da.clone().unwrap_or_default());
+        let g = &self.g;
+        let t = CentralPanel::default().frame(Frame::new().fill(kartenfarbe(ui)).inner_margin(Margin::same(14))).show(ui, |ui| j.zeigen(ui, g, &prg, &apps, &auto)).inner;
+        use jagd::Tat;
+        if matches!(t, Tat::Nichts) { return true; }
+        j.zurueck(ui.ctx());
+        self.jagd = None;
+        self.seite = Programme;
+        match t {
+            Tat::Weg(p) => {
+                self.pr.gewaehlt = Some(p.schluessel.clone());
+                self.pr.ass = None;
+                self.g.frag(&format!("{} deinstallieren?", p.name), "Es öffnet sich der eigene Deinstaller des Programms. Danach sucht Rigly nach Resten.", "Deinstallieren", true, move |g| g.weg = Some(p));
+            }
+            Tat::AppWeg(n) => { self.pr.tab = 1; self.pr.ass = None; self.pr.app_markieren(&n); }
+            Tat::Beenden(e) => {
+                let v: Vec<live::Proz> = sperre(&self.g.live.d).prozesse.iter().filter(|p| p.exe.as_deref().is_some_and(|x| std::path::Path::new(x) == e)).cloned().collect();
+                match live::beenden(&v) { Ok(n) => self.g.sag(format!("{} beendet ({n} Prozesse).", e.file_name().unwrap_or_default().to_string_lossy()), true), Err(e) => self.g.sag(e, false) }
+            }
+            Tat::Autostart(a) => { self.g.sag(format!("„{}“ startet nicht mehr mit Windows. Zurückholen kannst du es unter „Autostart“.", a.name), true); self.jagd_aus = Some(Job::start(move |_| updates::schalten(&a, false))); }
+            _ => {}
+        }
+        true
     }
     fn update_leiste(&mut self, ui: &mut Ui) {
         if self.neu.pruef() {
@@ -303,12 +345,12 @@ impl App {
         let (titel, zeilen, laeuft, fehler) = { let s = sperre(&self.g.kon.s); (s.titel.clone(), s.zeilen.clone(), s.laeuft, s.fehler) };
         ui.horizontal(|ui| {
             if laeuft { ui.spinner(); }
-            ui.label(fett(titel, 14.0));
+            ui.label(fett(&titel, 14.0));
             if !laeuft && fehler > 0 { marke(ui, "mit Fehlern", SCHLECHT); } else if !laeuft { marke(ui, "fertig", GUT); }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Ausblenden").clicked() { self.g.kon_offen = false; }
                 if laeuft && ui.button("Abbrechen").clicked() { self.g.kon.abbrechen(); }
-                if ui.button("Kopieren").clicked() { ui.ctx().copy_text(zeilen.join("\n")); }
+                if fehler > 0 { if rot(ui, true, "Fehler kopieren").clicked() { ui.ctx().copy_text(fehlertext(&format!("{titel}\n{}", zeilen.join("\n")))); self.g.sag("Fehler kopiert.", true); } } else if ui.button("Kopieren").clicked() { ui.ctx().copy_text(zeilen.join("\n")); }
             });
         });
         ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
@@ -368,6 +410,7 @@ impl eframe::App for App {
         demo::foto(self, &ctx);
         if let Some(s) = self.g.gehe.take() {
             if self.seite == Entruempeln { self.pr.tab = 1; }
+            if std::mem::take(&mut self.g.nach_groesse) { self.pr.tab = 0; self.pr.sort = (2, true); }
             self.seite = s;
         }
         // Nach jeder fertigen Aufgabe (z. B. Sensortreiber) fehlende Sensoren noch einmal versuchen
@@ -376,9 +419,11 @@ impl eframe::App for App {
         self.g.lief = laeuft;
         #[cfg(not(feature = "demo"))]
         self.vorladen();
+        if self.jagen(ui) { return; }
+        if let Some(p) = self.g.weg.take() { self.pr.start(vec![p], &mut self.g); }
         let dunkel = ui.visuals().dark_mode;
         let seite_bg = if dunkel { Color32::from_rgb(31, 32, 41) } else { Color32::WHITE };
-        Panel::left("menue").exact_size(216.0).resizable(false).frame(Frame::new().fill(seite_bg).inner_margin(Margin::symmetric(10, 4))).show(ui, |ui| self.menue(ui));
+        Panel::left("menue").exact_size(228.0).resizable(false).frame(Frame::new().fill(seite_bg).inner_margin(Margin::symmetric(10, 4))).show(ui, |ui| self.menue(ui));
         self.update_leiste(ui);
         if self.g.kon_offen {
             Panel::bottom("konsole").resizable(true).default_size(190.0).frame(Frame::new().fill(seite_bg).inner_margin(Margin::same(12))).show(ui, |ui| self.konsole(ui));
@@ -409,6 +454,7 @@ impl eframe::App for App {
                 Speicher => self.au.speicher(ui, g),
                 Doppelte => self.au.doppelte(ui, g),
                 Registry => self.au.registry(ui, g),
+                Platten => rollen(ui, |ui| self.pl.zeigen(ui, g)),
                 Reparatur => self.wi.reparatur(ui, g),
                 Entruempeln => self.wi.entruempeln(ui, g),
                 Energie => rollen(ui, |ui| self.wi.energie(ui, g)),
@@ -425,6 +471,7 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.te.stopp();
+        self.pl.stopp();
         log("Rigly beendet");
     }
 }
@@ -451,7 +498,7 @@ fn main() {
     let gl = merker.exists() || std::env::args().any(|a| a == "--opengl") || cfg!(feature = "demo");
     let icon = egui::IconData { rgba: include_bytes!("../assets/logo128.rgba").to_vec(), width: 128, height: 128 };
     let mut o = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_title("Rigly").with_inner_size([1240.0, if cfg!(feature = "demo") && std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { 1400.0 } else { 800.0 }]).with_min_inner_size([980.0, 620.0]).with_icon(icon),
+        viewport: ViewportBuilder::default().with_title("Rigly").with_inner_size([1240.0, if cfg!(feature = "demo") && std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { 1400.0 } else { 840.0 }]).with_min_inner_size([980.0, 620.0]).with_icon(icon),
         renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         centered: true,
         ..Default::default()

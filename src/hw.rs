@@ -365,11 +365,11 @@ impl Drop for Griff {
         }
     }
 }
-fn geraet(p: &str, zugriff: u32) -> Option<Griff> {
+pub fn geraet(p: &str, zugriff: u32) -> Option<Griff> {
     let w = weit(p);
     unsafe { CreateFileW(PCWSTR(w.as_ptr()), zugriff, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).ok().map(Griff) }
 }
-fn ioctl(h: &Griff, code: u32, ein: &[u8], aus: &mut [u8]) -> Option<usize> {
+pub fn ioctl(h: &Griff, code: u32, ein: &[u8], aus: &mut [u8]) -> Option<usize> {
     let mut n = 0;
     unsafe {
         DeviceIoControl(h.0, code, (!ein.is_empty()).then_some(ein.as_ptr() as _), ein.len() as u32, (!aus.is_empty()).then_some(aus.as_mut_ptr() as _), aus.len() as u32, Some(&mut n), None).ok()?;
