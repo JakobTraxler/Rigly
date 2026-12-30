@@ -1,0 +1,42 @@
+# Rigly
+
+Wartungswerkzeug für Windows 10/11 (64 Bit): Taskmanager mit Temperaturen, Deinstaller mit Restesuche, Updates und Treiber, Autostart, Speicher aufräumen, doppelte Dateien, Registry, Reparatur, Absturz-Analyse und Tests.
+
+**[Rigly-Setup.exe herunterladen](https://github.com/JakobTraxler/Rigly/releases/latest)**
+
+Windows warnt beim ersten Start, weil das Programm nicht signiert ist: „Weitere Informationen“, dann „Trotzdem ausführen“. Neue Versionen holt sich Rigly danach selbst.
+
+Benutzung auf eigene Gefahr. Registry-Einträge werden vor dem Löschen gesichert, Dateien kommen in den Papierkorb. Nur Zwischenspeicher werden endgültig gelöscht.
+
+## Neue Version veröffentlichen
+
+`version` in `Cargo.toml` erhöhen, Abschnitt in `CHANGELOG.md` ergänzen, auf `main` pushen. GitHub baut, installiert und startet Rigly auf einem echten Windows und veröffentlicht die Version nur, wenn alles klappt.
+
+## Bauen
+
+Unter Windows genügt `cargo build --release`.
+`./bauen.sh` baut unter Linux `dist/Rigly.exe`, den Sensor-Helfer und `Rigly-Setup.exe`.
+Nötig sind Rust mit dem Ziel `x86_64-pc-windows-gnu`, mingw-w64, mono-mcs und nsis.
+Tests: `cargo test --target x86_64-pc-windows-gnu` (unter Windows oder mit Wine).
+
+## Aufbau
+
+| Datei | Inhalt |
+|---|---|
+| `src/util.rs` | Löschschutz, Papierkorb, Hintergrundaufgaben, Konsole, PowerShell |
+| `src/reg.rs` | Registry: erst sichern, dann löschen |
+| `src/live.rs`, `src/hw.rs` | laufende Messwerte, Prozesse, SSD, Akku, NVIDIA |
+| `src/programme.rs` | Deinstallieren, Reste, Windows-Apps |
+| `src/updates.rs` | winget, Treiber, Autostart |
+| `src/aufraeumen.rs` | Speicher, doppelte Dateien, Registry-Bereinigung |
+| `src/windows_seite.rs` | Hardware, Reparatur, Abstürze, Entrümpeln, Akku & Energie |
+| `src/tests_hw.rs` | SSD-, RAM-, Last- und Latenztest |
+| `sensor/` | Helfer für CPU-, RAM- und Lüftersensoren |
+
+## Daten
+
+Einstellungen, Protokoll und Registry-Sicherungen liegen in `%LOCALAPPDATA%\Rigly` und bleiben beim Deinstallieren erhalten.
+
+## Fremdteile
+
+`sensor/lib` enthält LibreHardwareMonitorLib 0.9.6 (MPL 2.0, Text in `sensor/lib/LICENSE`) samt HidSharp, RAMSPDToolkit, DiskInfoToolkit, BlackSharp.Core und Bibliotheken von Microsoft. Quelle: PyPI-Paket HardwareMonitor 1.2.1.

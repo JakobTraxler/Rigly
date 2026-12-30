@@ -1,0 +1,65 @@
+name: Bauen, testen, veröffentlichen
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: bauen
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-${{ hashFiles('Cargo.lock') }}
+      - name: Version lesen
+        id: v
+        shell: bash
+        run: |
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2); echo "v=$V" >> $GITHUB_OUTPUT
+          if gh release view "v$V" >/dev/null 2>&1; then echo "neu=false" >> $GITHUB_OUTPUT; else echo "neu=true" >> $GITHUB_OUTPUT; fi
+      - name: Tests
+        run: cargo test --release --locked -- --test-threads=1
+      - name: Abfragen auf echtem Windows
+        run: cargo test --release --locked echtes_windows -- --ignored --nocapture
+      - name: Programm bauen
+        run: cargo build --release --locked
+      - name: Sensor-Helfer und Installer
+        shell: pwsh
+        run: |
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /out:sensor\RiglySensoren.exe /r:sensor\lib\LibreHardwareMonitorLib.dll sensor\RiglySensoren.cs
+          if ($LASTEXITCODE) { throw 'csc' }
+          New-Item -ItemType Directory -Force dist\Sensoren | Out-Null
+          Copy-Item target\release\Rigly.exe dist\
+          Copy-Item sensor\RiglySensoren.exe, sensor\RiglySensoren.exe.config, sensor\lib\* dist\Sensoren\
+          $n = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $n)) { choco install nsis -y --no-progress }
+          & $n /V2 /INPUTCHARSET UTF8 "/DV=${{ steps.v.outputs.v }}" installer\rigly.nsi
+          if ($LASTEXITCODE) { throw 'makensis' }
+      - name: Installieren, starten, aktualisieren
+        shell: powershell
+        run: .\.github\pruefen.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Rigly
+          path: |
+            *.png
+            Rigly-Setup.exe
+      - name: Veröffentlichen
+        if: github.ref == 'refs/heads/main' && steps.v.outputs.neu == 'true'
+        shell: bash
+        run: |
+          V=${{ steps.v.outputs.v }}
+          awk -v v="## $V" '$0==v{p=1;next} /^## /{p=0} p' CHANGELOG.md > notizen.md
+          gh release create "v$V" Rigly-Setup.exe --title "Rigly $V" --notes-file notizen.md
