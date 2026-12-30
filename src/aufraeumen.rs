@@ -62,7 +62,7 @@ fn dateien(p: &Path, tage: f64, f: &Fortschritt, tu: &mut dyn FnMut(&Path, &std:
         for e in d.flatten() { dateien(&e.path(), tage, f, tu); }
     }
 }
-fn messen(f: &Fortschritt) -> Erg<Vec<Kat>> {
+pub fn messen(f: &Fortschritt) -> Erg<Vec<Kat>> {
     let mut v = kategorien();
     for k in &mut v {
         f.sag(format!("{} …", k.titel));
@@ -152,7 +152,7 @@ fn downloads() -> PathBuf {
     unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KNOWN_FOLDER_FLAG(0), None).ok().and_then(|p| { let s = p.to_string().ok(); windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _)); s }) }
         .map(PathBuf::from).unwrap_or(env("USERPROFILE").join("Downloads"))
 }
-fn downloads_laden(f: &Fortschritt) -> Erg<Vec<Datei>> {
+pub fn downloads_laden(f: &Fortschritt) -> Erg<Vec<Datei>> {
     let mut v = vec![];
     for e in std::fs::read_dir(downloads()).map_err(txt)?.flatten() {
         let Ok(m) = e.metadata() else { continue };

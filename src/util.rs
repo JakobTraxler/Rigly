@@ -70,10 +70,13 @@ pub struct Laden<T> {
     pub job: Option<Job<T>>,
     pub da: Option<T>,
     pub fehler: Option<String>,
+    /// in diesem Lauf schon geladen (sonst höchstens der Stand vom letzten Mal)
+    pub frisch: bool,
+    ablage: Option<(PathBuf, fn(&T) -> Option<Vec<u8>>)>,
 }
 impl<T> Default for Laden<T> {
     fn default() -> Self {
-        Self { job: None, da: None, fehler: None }
+        Self { job: None, da: None, fehler: None, frisch: cfg!(feature = "demo"), ablage: None }
     }
 }
 impl<T: Send + 'static> Laden<T> {
@@ -88,7 +91,11 @@ impl<T: Send + 'static> Laden<T> {
         let Some(r) = self.job.as_ref().and_then(|j| j.fertig()) else { return false };
         self.job = None;
         match r {
-            Ok(v) => self.da = Some(v),
+            Ok(v) => {
+                if let Some((p, f)) = &self.ablage { if let Some(b) = f(&v) { let _ = std::fs::write(p, b); } }
+                self.da = Some(v);
+                self.frisch = true;
+            }
             Err(e) => self.fehler = Some(e),
         }
         true
@@ -97,7 +104,18 @@ impl<T: Send + 'static> Laden<T> {
         self.job.is_some()
     }
     pub fn nie(&self) -> bool {
-        self.job.is_none() && self.da.is_none() && self.fehler.is_none()
+        self.job.is_none() && !self.frisch && self.fehler.is_none()
+    }
+}
+
+impl<T: Send + 'static + serde::Serialize + serde::de::DeserializeOwned> Laden<T> {
+    /// Zeigt sofort den Stand vom letzten Mal; der frische kommt im Hintergrund nach.
+    pub fn merken(&mut self, name: &str) {
+        let d = daten().join("Zwischenstand");
+        let _ = std::fs::create_dir_all(&d);
+        let p = d.join(format!("{name}.json"));
+        self.da = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        self.ablage = Some((p, |v| serde_json::to_vec(v).ok()));
     }
 }
 
@@ -139,7 +157,16 @@ pub fn jetzt() -> String {
 }
 
 // ------------------------------------------------------------------ Anzeige
+/// Wie im Explorer: Schritte von 1024
 pub fn gr(b: u64) -> String {
+    let (mut x, mut i) = (b as f64, 0);
+    while x >= 1000.0 && i < 4 { x /= 1024.0; i += 1; }
+    if i == 0 { return format!("{b} B"); }
+    let s = if x >= 99.95 { format!("{x:.0}") } else { format!("{x:.1}") };
+    format!("{} {}", s.replace('.', ","), ["B", "KB", "MB", "GB", "TB"][i])
+}
+/// Herstellerangaben von Laufwerken (1 TB = 1000 GB)
+pub fn gr_dez(b: u64) -> String {
     let x = b as f64;
     let (w, e) = if x >= 1e12 { (x / 1e12, "TB") } else if x >= 1e9 { (x / 1e9, "GB") } else if x >= 1e6 { (x / 1e6, "MB") } else if x >= 1e3 { (x / 1e3, "KB") } else { return format!("{b} B") };
     let s = if w >= 100.0 { format!("{w:.0}") } else { format!("{w:.1}") };
@@ -529,7 +556,9 @@ mod tests {
         assert_eq!(base64(b"Man"), "TWFu");
         assert_eq!(base64(b"Ma"), "TWE=");
         assert_eq!(base64(b"M"), "TQ==");
-        assert_eq!(gr(1_500_000), "1,5 MB");
+        assert_eq!(gr(1_500_000), "1,4 MB");
+        assert_eq!((gr(199_715_979_264), gr(1_021_128_474_624), gr(5), gr(1023), gr(1 << 40)), ("186 GB".into(), "951 GB".into(), "5 B".into(), "1,0 KB".into(), "1,0 TB".into()));
+        assert_eq!(gr_dez(1_024_000_000_000), "1,0 TB");
         let u: Vec<u8> = "Prüfung 5 %".encode_utf16().flat_map(|x| x.to_le_bytes()).collect();
         assert_eq!(entziffern(&u), "Prüfung 5 %");
     }

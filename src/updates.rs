@@ -15,7 +15,7 @@ pub fn winget(titel: &str, a: &[&str]) -> Schritt {
     v.extend(["--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"]);
     schritt(titel, winget_exe(), &v)
 }
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Upd { pub name: String, pub id: String, pub alt: String, pub neu: String, pub quelle: String }
 /// Tabelle von „winget upgrade“ lesen. Die Spalten beginnen dort, wo die Wörter der Kopfzeile beginnen (sprachunabhängig).
 pub fn winget_tabelle(t: &str) -> Vec<Upd> {
@@ -45,7 +45,7 @@ pub fn winget_tabelle(t: &str) -> Vec<Upd> {
     v.dedup();
     v
 }
-fn updates_laden() -> Erg<Vec<Upd>> {
+pub fn updates_laden() -> Erg<Vec<Upd>> {
     let o = still(winget_exe()).args(["upgrade", "--accept-source-agreements", "--disable-interactivity"]).output()
         .map_err(|_| "winget fehlt. Es gehört zum „App-Installer“ aus dem Microsoft Store.".to_string())?;
     Ok(winget_tabelle(&entziffern(&o.stdout)))
@@ -53,14 +53,14 @@ fn updates_laden() -> Erg<Vec<Upd>> {
 #[derive(Clone, serde::Deserialize, Default)]
 #[serde(default)]
 pub struct Treiber { pub id: String, pub titel: String, pub firma: Option<String>, pub datum: Option<String>, pub mb: f64 }
-#[derive(Clone, serde::Deserialize, Default)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
 pub struct Geraet { pub name: Option<String>, pub firma: Option<String>, pub version: Option<String>, pub datum: Option<String>, pub code: u32 }
 fn treiber_laden() -> Erg<Vec<Treiber>> {
     ps_json("$ErrorActionPreference='Stop';$r=(New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver' and IsHidden=0\");\
         @($r.Updates|%{[pscustomobject]@{id=$_.Identity.UpdateID;titel=$_.Title;firma=$_.DriverProvider;datum=$(if($_.DriverVerDate){$_.DriverVerDate.ToString('yyyy-MM-dd')});mb=[math]::Round($_.MaxDownloadSize/1MB,1)}})|ConvertTo-Json -Compress")
 }
-fn geraete_laden() -> Erg<Vec<Geraet>> {
+pub fn geraete_laden() -> Erg<Vec<Geraet>> {
     let mut v: Vec<Geraet> = ps_json("@(Get-CimInstance Win32_PnPEntity|?{$_.ConfigManagerErrorCode -notin 0,45}|%{[pscustomobject]@{name=$(if($_.Name){$_.Name}else{$_.DeviceID});firma=$_.Manufacturer;code=[int]$_.ConfigManagerErrorCode}})+\
         @(Get-CimInstance Win32_PnPSignedDriver|?{$_.DriverProviderName -and $_.DriverProviderName -notmatch '^Microsoft' -and $_.DeviceName}|Sort-Object DeviceName -Unique|%{[pscustomobject]@{name=$_.DeviceName;firma=$_.DriverProviderName;version=$_.DriverVersion;datum=$(if($_.DriverDate){$_.DriverDate.ToString('yyyy-MM-dd')});code=0}})|ConvertTo-Json -Compress")?;
     v.sort_by(|a, b| b.code.cmp(&a.code).then(a.name.cmp(&b.name)));
@@ -114,7 +114,7 @@ pub fn autostart_reg() -> Vec<Auto> {
     }
     v
 }
-fn autostart_laden() -> Erg<Vec<Auto>> {
+pub fn autostart_laden() -> Erg<Vec<Auto>> {
     #[derive(serde::Deserialize)]
     struct T { n: String, p: String, b: Option<String>, an: bool }
     let mut v = autostart_reg();
@@ -150,7 +150,7 @@ pub struct SeiteUpdates {
     wahl: HashSet<String>,
     trb: Laden<Vec<Treiber>>,
     trb_wahl: HashSet<String>,
-    ger: Laden<Vec<Geraet>>,
+    pub ger: Laden<Vec<Geraet>>,
     pub auto: Laden<Vec<Auto>>,
     schalt: Option<Job<()>>,
     lief: bool,
@@ -167,9 +167,9 @@ impl SeiteUpdates {
                 let v = self.upd.da.clone().unwrap_or_default();
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.upd.laeuft(), Button::new("Neu suchen")).clicked() { self.upd.start(|_| updates_laden()); }
-                    if self.upd.laeuft() { ui.spinner(); ui.label("winget sucht …"); } else { leise(ui, if self.upd.fehler.is_some() { String::new() } else if v.is_empty() { "Keine Updates gefunden.".to_string() } else { format!("{} Updates verfügbar", v.len()) }); }
+                    if self.upd.laeuft() { ui.spinner(); ui.label(if v.is_empty() { "winget sucht …".to_string() } else { format!("{} vom letzten Mal, winget sucht neu …", v.len()) }); } else { leise(ui, if self.upd.fehler.is_some() { String::new() } else if v.is_empty() { "Keine Updates gefunden.".to_string() } else { format!("{} Updates verfügbar", v.len()) }); }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if haupt_an(ui, !self.wahl.is_empty() && !laeuft, &format!("{} aktualisieren", self.wahl.len())).clicked() {
+                        if haupt_an(ui, !self.wahl.is_empty() && !laeuft && !self.upd.laeuft(), &format!("{} aktualisieren", self.wahl.len())).clicked() {
                             let s: Vec<Upd> = v.iter().filter(|u| self.wahl.contains(&u.id)).cloned().collect();
                             self.lief = true;
                             let n = s.iter().map(|u| format!("• {} {} auf {}", u.name, u.alt, u.neu)).collect::<Vec<_>>().join("\n");

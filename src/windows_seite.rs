@@ -51,18 +51,18 @@ pub fn punkt_skript(name: &str) -> String {
 }
 #[derive(Clone, serde::Deserialize, Default)]
 #[serde(default)]
-struct Punkt { nr: u32, zeit: String, name: String }
-fn punkte() -> Erg<Vec<Punkt>> {
+pub struct Punkt { nr: u32, zeit: String, name: String }
+pub fn punkte() -> Erg<Vec<Punkt>> {
     let mut v: Vec<Punkt> = ps_json("@(Get-ComputerRestorePoint -EA SilentlyContinue|%{[pscustomobject]@{nr=[int]$_.SequenceNumber;zeit=$_.ConvertToDateTime($_.CreationTime).ToString('yyyy-MM-dd HH:mm');name=\"$($_.Description)\"}})|ConvertTo-Json -Compress")?;
     v.reverse();
     Ok(v)
 }
 
 // ------------------------------------------------------------------ Abstürze
-#[derive(Clone, serde::Deserialize, Default)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
 pub struct Ereignis { pub t: String, pub a: String, pub p: Option<String>, pub m: Option<String>, pub c: Option<String> }
-fn ereignisse() -> Erg<Vec<Ereignis>> {
+pub fn ereignisse() -> Erg<Vec<Ereignis>> {
     ps_json("$s=(Get-Date).AddDays(-60);$o=New-Object Collections.ArrayList;\
         function E($f,$a,$b){try{Get-WinEvent -FilterHashtable $f -MaxEvents 300 -EA Stop|%{$e=$_;$q=$e.Properties;[void]$o.Add([pscustomobject](&$b $e $q $a))}}catch{}}\
         function Z($e){$e.TimeCreated.ToString('yyyy-MM-dd HH:mm')}\
@@ -156,16 +156,16 @@ pub fn plaene_lesen(t: &str) -> Vec<Plan> {
         Some(Plan { id: id.into(), name, an })
     }).collect()
 }
-fn plaene() -> Erg<Vec<Plan>> {
+pub fn plaene() -> Erg<Vec<Plan>> {
     let o = still(sys32("powercfg.exe")).arg("/list").output().map_err(txt)?;
     Ok(plaene_lesen(&entziffern(&o.stdout)))
 }
 
 // ------------------------------------------------------------------ Hardware
-#[derive(Clone, serde::Deserialize, Default)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
 pub struct Hw { pub g: String, pub z: Vec<(String, String)> }
-fn hardware_laden() -> Erg<Vec<Hw>> {
+pub fn hardware_laden() -> Erg<Vec<Hw>> {
     #[derive(serde::Deserialize, Default)]
     #[serde(default)]
     struct R { g: String, n: String, w: Option<String> }
@@ -192,7 +192,7 @@ pub struct SeiteWindows {
     pub hw: Laden<Vec<Hw>>,
     tab: usize,
     pub erg: Laden<Vec<Ereignis>>,
-    pkt: Laden<Vec<Punkt>>,
+    pub pkt: Laden<Vec<Punkt>>,
     pkt_lief: bool,
     pub plan: Laden<Vec<Plan>>,
     plan_lief: bool,
@@ -347,32 +347,49 @@ impl SeiteWindows {
         }
     }
     pub fn energie(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        kopf(ui, "Akku & Energie", "Zustand vom Akku, Verbrauch und Energiepläne.");
+        kopf(ui, "Akku & Energie", "Wie viel Watt hereinkommen, wie viel der Laptop braucht und wie es dem Akku geht.");
         let d = sperre(&g.live.d).clone();
         match &d.akku {
             None => hinweis(ui, BLAU, "In diesem Rechner steckt kein Akku."),
             Some(a) => {
                 let ak = akzent(ui);
+                let b = d.bilanz;
+                karte(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    fluss(ui, &b, a.prozent);
+                    let max = d.v.eingang.iter().chain(&d.v.verbrauch).chain(&d.v.laden).copied().fold(20.0, f32::max);
+                    kurve(ui, &[(&d.v.eingang, BLAU), (&d.v.verbrauch, ak), (&d.v.laden, GUT)], max, vec2(ui.available_width(), 100.0));
+                    ui.horizontal_wrapped(|ui| {
+                        for (c, t) in [(BLAU, "Eingang vom Netzteil"), (ak, "Verbrauch Laptop"), (GUT, "in den Akku")] { let (r, _) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover()); ui.painter().circle_filled(r.center(), 4.5, c); ui.label(RichText::new(t).size(12.5)); ui.add_space(8.0); }
+                        leise(ui, format!("letzte 2 Minuten, bis {max:.0} W"));
+                    });
+                    if b.netz && b.verbrauch.is_none() {
+                        hinweis(ui, MITTEL, "Die Ladeleistung ist gemessen. Für Verbrauch und Eingangsleistung fehlt Rigly noch die CPU-Leistung, dafür braucht es den Sensortreiber.");
+                        if ui.button("Zum Sensortreiber").clicked() { g.gehe = Some(crate::Seite::Sensoren); }
+                    } else if b.netz && !b.gelernt {
+                        hinweis(ui, BLAU, "Verbrauch und Eingang sind noch grob geschätzt. Steck den Laptop einmal für etwa 2 Minuten ab, während Rigly läuft: Dann misst Rigly den echten Verbrauch und schätzt am Netzteil deutlich genauer.");
+                    } else if b.netz {
+                        leise(ui, "Laden ist gemessen. Den Verbrauch am Netzteil rechnet Rigly aus CPU, Grafikkarte und dem, was es im Akkubetrieb für den Rest gemessen hat. Eingang = Verbrauch + Laden, ohne die Verluste im Netzteil.");
+                    } else {
+                        leise(ui, "Im Akkubetrieb ist der Verbrauch gemessen. Rigly lernt dabei mit, um ihn auch am Netzteil schätzen zu können.");
+                    }
+                });
                 ui.columns(2, |c| {
                     karte(&mut c[0], |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(fett("Gerade eben", 16.0));
+                        ui.label(fett("Ladestand", 16.0));
                         ui.horizontal(|ui| {
                             ring(ui, a.prozent / 100.0, 92.0, if a.prozent < 15.0 { SCHLECHT } else if a.prozent < 30.0 { MITTEL } else { GUT }, &format!("{:.0} %", a.prozent));
                             ui.vertical(|ui| {
-                                ui.add_space(8.0);
-                                let w = a.watt.unwrap_or(0.0);
-                                ui.label(fett(if w > 0.1 { "Lädt" } else if w < -0.1 { "Entlädt" } else if a.netz { "Am Netz, lädt nicht" } else { "Akkubetrieb" }, 15.0));
-                                if w.abs() > 0.1 { ui.label(format!("mit {} W", zahl(w.abs() as f64, 1))); }
+                                ui.add_space(14.0);
+                                let w = b.laden - b.entladen;
+                                ui.label(fett(if w > 0.1 { "Lädt" } else if w < -0.1 { "Entlädt" } else { "Am Netz, lädt nicht" }, 15.0));
                                 let inhalt = a.jetzt_wh * a.prozent / 100.0;
                                 let std = if w < -0.5 { inhalt / -w } else if w > 0.5 { (a.jetzt_wh - inhalt) / w } else { 0.0 };
                                 if std > 0.02 && std < 48.0 { leise(ui, format!("noch etwa {} Std. {} Min.{}", std as u32, (std.fract() * 60.0) as u32, if w > 0.0 { " bis voll" } else { "" })); }
+                                if a.jetzt_wh > 0.0 { leise(ui, format!("{} von {} Wh", zahl(inhalt as f64, 1), zahl(a.jetzt_wh as f64, 1))); }
                             });
                         });
-                        let max = d.v.akku.iter().map(|x| x.abs()).fold(20.0, f32::max);
-                        let (l, e): (std::collections::VecDeque<f32>, std::collections::VecDeque<f32>) = d.v.akku.iter().map(|x| (x.max(0.0), (-x).max(0.0))).unzip();
-                        kurve(ui, &[(&l, GUT), (&e, ak)], max, vec2(ui.available_width(), 70.0));
-                        leise(ui, format!("grün: Laden, violett: Entladen, bis {max:.0} W"));
                     });
                     karte(&mut c[1], |ui| {
                         ui.set_width(ui.available_width());
@@ -419,6 +436,47 @@ impl SeiteWindows {
             leise(ui, "Viele Laptops haben nur „Ausbalanciert“ und regeln den Rest über den Leistungsmodus in den Windows-Einstellungen.");
         });
     }
+}
+
+/// Netzteil → Laptop ↔ Akku mit den Watt dazwischen
+fn fluss(ui: &mut Ui, b: &crate::leistung::Bilanz, prozent: f32) {
+    use crate::uebersicht::{ca, watt};
+    let ak = akzent(ui);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 118.0), Sense::hover());
+    let kb = (r.width() * 0.24).min(230.0);
+    let p = ui.painter().clone();
+    let text = ui.visuals().override_text_color.unwrap();
+    let leer = schwach(ui);
+    let hg = ui.visuals().extreme_bg_color;
+    let kasten = |x: f32, s: Sym, t: &str, w: String, u: &str, c: Color32| {
+        let k = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(kb, 110.0));
+        p.rect(k, 11.0, hg, Stroke::new(1.5, c), StrokeKind::Inside);
+        symbol(&p, Rect::from_center_size(k.center_top() + vec2(0.0, 20.0), Vec2::splat(20.0)), s, c);
+        p.text(k.center_top() + vec2(0.0, 43.0), Align2::CENTER_CENTER, t, FontId::proportional(13.5), leer);
+        p.text(k.center_top() + vec2(0.0, 68.0), Align2::CENTER_CENTER, w, FontId::new(24.0, FontFamily::Name("fett".into())), text);
+        p.text(k.center_top() + vec2(0.0, 94.0), Align2::CENTER_CENTER, u, FontId::proportional(12.0), leer);
+        k
+    };
+    let aus = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let m = r.center().x - kb / 2.0;
+    let n = kasten(r.left(), Sym::Blitz, "Eingang vom Netzteil", if b.netz { ca(b.eingang, false) } else { "0 W".into() }, if !b.netz { "nicht angesteckt" } else if b.eingang.is_some() { "berechnet" } else { "noch nicht bekannt" }, if b.netz { BLAU } else { aus });
+    let l = kasten(m, Sym::Chip, "Laptop verbraucht", ca(b.verbrauch, b.genau), if b.genau { "gemessen" } else if b.verbrauch.is_none() { "noch nicht bekannt" } else if b.gelernt { "geschätzt" } else { "grob geschätzt" }, ak);
+    let laedt = b.laden > 0.1;
+    let gibt = b.entladen > 0.1;
+    let a = kasten(r.right() - kb, Sym::Akku, if laedt { "Akku wird geladen mit" } else if gibt { "Akku liefert" } else { "Akku" }, if laedt { watt(b.laden) } else if gibt { watt(b.entladen) } else { "0 W".into() }, &format!("gemessen · {prozent:.0} % voll"), if laedt { GUT } else if gibt { MITTEL } else { aus });
+    // laufende Punkte zeigen die Richtung
+    let t = (ui.input(|i| i.time) * 0.6).fract() as f32;
+    let pfeil = |x0: f32, x1: f32, an: bool, c: Color32| {
+        let (y, c) = (r.center().y, if an { c } else { aus });
+        p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(2.0, c.gamma_multiply(if an { 0.55 } else { 1.0 })));
+        if !an { return; }
+        let s = (x1 - x0).signum();
+        p.add(Shape::convex_polygon(vec![pos2(x1, y), pos2(x1 - s * 9.0, y - 6.0), pos2(x1 - s * 9.0, y + 6.0)], c, Stroke::NONE));
+        for k in 0..3 { let q = (t + k as f32 / 3.0).fract(); p.circle_filled(pos2(x0 + (x1 - x0) * q, y), 3.0, c); }
+    };
+    pfeil(n.right() + 5.0, l.left() - 5.0, b.netz, BLAU);
+    if gibt { pfeil(a.left() - 5.0, l.right() + 5.0, true, MITTEL); } else { pfeil(l.right() + 5.0, a.left() - 5.0, laedt, GUT); }
+    if b.netz || gibt { ui.ctx().request_repaint_after(std::time::Duration::from_millis(66)); }
 }
 
 #[cfg(test)]
@@ -482,6 +540,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(1));
         let c = cpu.lesen();
         v.push(("CPU", if c.1.is_empty() { Err("keine Kerne".into()) } else { Ok(format!("{c:?}, Takt {:?}", crate::hw::takt())) }));
+        v.push(("Grafikkarten", Ok(format!("{:?} {:?}", crate::hw::karten(), crate::hw::GpuMesser::neu().lesen(&crate::hw::PdhGpu::neu().lesen().1).iter().map(|g| (g.name.clone(), g.last, g.temp)).collect::<Vec<_>>()))));
+        v.push(("Energiezähler", Ok(format!("{:?}", crate::hw::Energiezaehler::neu().cpu()))));
         v.push(("Laufwerke", Ok(format!("{:?}", crate::hw::ssds().iter().map(|s| (s.name.clone(), s.art.clone(), gr(s.groesse), s.gesund)).collect::<Vec<_>>()))));
         v.push(("Volumen", Ok(format!("{:?}", crate::live::volumen().iter().map(|s| (s.pfad.clone(), gr(s.frei))).collect::<Vec<_>>()))));
         v.extend(crate::updates::echt());

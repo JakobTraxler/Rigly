@@ -1,4 +1,5 @@
 //! Laufende Messwerte: ein Thread misst einmal pro Sekunde, die Oberfläche liest nur.
+use crate::leistung::{Bilanz, Lerner};
 use crate::util::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -31,6 +32,9 @@ pub struct Gpu {
     pub takt: Option<u32>,
     pub luefter: Option<u32>,
     pub vram: Option<(u64, u64)>,
+    pub nvidia: bool,
+    /// Karte wird im Akkubetrieb in Ruhe gelassen
+    pub schlaf: bool,
 }
 #[derive(Clone, Default)]
 pub struct Akku {
@@ -90,12 +94,15 @@ pub struct Volumen {
 pub struct Verlauf {
     pub cpu: VecDeque<f32>,
     pub ram: VecDeque<f32>,
-    pub gpu: VecDeque<f32>,
     pub cpu_temp: VecDeque<f32>,
-    pub gpu_temp: VecDeque<f32>,
+    /// je Karte: Last und Temperatur
+    pub gpus: Vec<(VecDeque<f32>, VecDeque<f32>)>,
     pub rein: VecDeque<f32>,
     pub raus: VecDeque<f32>,
-    pub akku: VecDeque<f32>,
+    /// Leistung in Watt: Laden, Verbrauch, Eingang
+    pub laden: VecDeque<f32>,
+    pub verbrauch: VecDeque<f32>,
+    pub eingang: VecDeque<f32>,
 }
 pub fn dazu(v: &mut VecDeque<f32>, x: f32) {
     if v.len() >= VERLAUF {
@@ -119,6 +126,7 @@ pub struct Daten {
     pub cpu_watt: Option<f32>,
     pub gpus: Vec<Gpu>,
     pub akku: Option<Akku>,
+    pub bilanz: Bilanz,
     pub ssds: Vec<Ssd>,
     pub prozesse: Vec<Proz>,
     pub sensoren: Vec<Sensor>,
@@ -163,6 +171,8 @@ impl Live {
         let helfer = crate::hw::Helfer::default();
         let mut cpu = crate::hw::CpuLast::neu();
         let cpu_name = crate::reg::auf(crate::reg::Wurzel::Hklm, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0").map(|k| crate::reg::text(&k, "ProcessorNameString")).unwrap_or_default();
+        let mut zaehler = crate::hw::Energiezaehler::neu();
+        let mut lerner = Lerner::neu();
         let mut alt_zeit: HashMap<(u32, u64), u64> = HashMap::new();
         let mut i = 0u64;
         let mut vorher = std::time::Instant::now();
@@ -204,6 +214,7 @@ impl Live {
             let ssds = if i % 15 == 0 { Some(crate::hw::ssds()) } else { None };
             let vol = if i % 10 == 0 { Some(volumen()) } else { None };
             let (sens, status) = helfer.stand();
+            let energie = zaehler.cpu();
             {
                 let mut d = sperre(&self.d);
                 d.takt = i + 1;
@@ -222,15 +233,12 @@ impl Live {
                 d.temp_grob = genau.is_none();
                 d.cpu_temp = genau.or_else(|| zone.lesen());
                 d.ram_temp = temp("Memory", &[]);
-                d.cpu_watt = sens.iter().find(|s| s.a == "Cpu" && s.t == "Power" && s.n.contains("Package") && s.w > 0.0).map(|s| s.w);
+                d.cpu_watt = sens.iter().find(|s| s.a == "Cpu" && s.t == "Power" && s.n.contains("Package") && s.w > 0.0).map(|s| s.w).or(energie);
                 d.sensoren = sens;
                 d.sensor_status = status;
                 d.gpus = gpus;
                 if let Some(a) = akku {
                     d.akku = a;
-                }
-                if let Some(w) = d.akku.as_ref().and_then(|a| a.watt) {
-                    dazu(&mut d.v.akku, w);
                 }
                 if let Some(s) = ssds {
                     d.ssds = s;
@@ -243,20 +251,30 @@ impl Live {
                     .filter(|n| n.summe_rein + n.summe_raus > 0).collect();
                 d.netze.sort_by(|a, b| b.summe_rein.cmp(&a.summe_rein).then(a.name.cmp(&b.name)));
                 let ram = d.ram_belegt as f32 / d.ram_ges.max(1) as f32 * 100.0;
-                let g = d.gpus.iter().map(|g| g.last).fold(0.0, f32::max);
-                let gt = d.gpus.iter().filter_map(|g| g.temp).reduce(f32::max);
+                let n = d.gpus.len();
+                d.v.gpus.resize_with(n, Default::default);
+                for i in 0..n {
+                    let (l, t) = (d.gpus[i].last, d.gpus[i].temp);
+                    dazu(&mut d.v.gpus[i].0, l);
+                    if let Some(t) = t { dazu(&mut d.v.gpus[i].1, t); }
+                }
+                if let Some(a) = d.akku.clone() {
+                    // Eigene Karte ohne Messwert: im Leerlauf schläft sie (0 W), unter Last ist ihr Verbrauch unbekannt. Prozessorgrafik zählt zur CPU.
+                    let gw = d.gpus.iter().filter(|g| g.nvidia).try_fold(0.0, |s, g| g.watt.or(if g.last < 1.0 { Some(0.0) } else { None }).map(|w| s + w));
+                    let b = lerner.schritt(&a, d.cpu_watt, gw);
+                    d.bilanz = b;
+                    dazu(&mut d.v.laden, b.laden);
+                    dazu(&mut d.v.verbrauch, b.verbrauch.unwrap_or(0.0));
+                    dazu(&mut d.v.eingang, b.eingang.unwrap_or(0.0));
+                }
                 let (c, ct) = (d.cpu, d.cpu_temp);
                 let (r, s) = d.netze.iter().fold((0.0, 0.0), |a, n| (a.0 + n.rein as f32, a.1 + n.raus as f32));
                 dazu(&mut d.v.cpu, c);
                 dazu(&mut d.v.ram, ram);
-                dazu(&mut d.v.gpu, g);
                 dazu(&mut d.v.rein, r);
                 dazu(&mut d.v.raus, s);
                 if let Some(t) = ct {
                     dazu(&mut d.v.cpu_temp, t);
-                }
-                if let Some(t) = gt {
-                    dazu(&mut d.v.gpu_temp, t);
                 }
             }
             ctx.request_repaint();

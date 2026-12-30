@@ -91,7 +91,7 @@ pub fn fett(t: impl Into<String>, g: f32) -> RichText {
 
 // ------------------------------------------------------------------ Symbole (selbst gezeichnet, 24er-Raster)
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sym { Haus, Prozesse, Sensor, Chip, Paket, Update, Start, Platte, Doppelt, Registry, Schluessel, Schild, Blitz, Netz, Test, Zahnrad }
+pub enum Sym { Haus, Prozesse, Sensor, Chip, Paket, Update, Start, Platte, Doppelt, Registry, Schluessel, Schild, Blitz, Netz, Test, Zahnrad, Akku }
 pub fn symbol(p: &Painter, r: Rect, s: Sym, c: Color32) {
     let st = Stroke::new(1.6 * r.width() / 20.0, c);
     let q = |x: f32, y: f32| pos2(r.left() + x / 24.0 * r.width(), r.top() + y / 24.0 * r.height());
@@ -118,10 +118,17 @@ pub fn symbol(p: &Painter, r: Rect, s: Sym, c: Color32) {
         Sym::Schluessel => { l(&[(14., 6.5), (17.5, 3.), (20., 3.2), (17., 6.2), (17.8, 7.), (20.8, 4.), (21., 7.), (18., 10.), (15.5, 10.), (6., 20.), (4., 20.), (4., 18.), (14., 8.5), (14., 6.5)]); }
         Sym::Schild => { l(&[(12., 2.5), (20., 5.5), (20., 12.), (17., 18.), (12., 21.5), (7., 18.), (4., 12.), (4., 5.5), (12., 2.5)]); l(&[(8.5, 12.), (11., 14.5), (15.5, 9.)]); }
         Sym::Blitz => { l(&[(13., 2.5), (4., 14.), (11.5, 14.), (10.5, 21.5), (20., 10.), (12.5, 10.), (13., 2.5)]); }
+        Sym::Akku => { b(2.5, 7., 16., 10.); l(&[(21.5, 10.), (21.5, 14.)]); l(&[(6., 10.), (6., 14.)]); l(&[(9.5, 10.), (9.5, 14.)]); l(&[(13., 10.), (13., 14.)]); }
         Sym::Netz => { k(12., 12., 9.5); l(&[(2.5, 12.), (21.5, 12.)]); l(&[(12., 2.5), (8.5, 7.), (8., 12.), (8.5, 17.), (12., 21.5), (15.5, 17.), (16., 12.), (15.5, 7.), (12., 2.5)]); }
         Sym::Test => { l(&[(3., 17.), (3., 14.), (5., 9.), (9., 6.), (12., 5.5), (15., 6.), (19., 9.), (21., 14.), (21., 17.)]); l(&[(12., 16.), (16.5, 10.)]); k(12., 16.5, 1.5); }
         Sym::Zahnrad => { k(12., 12., 3.5); k(12., 12., 7.5); for i in 0..8 { let a = i as f32 * std::f32::consts::FRAC_PI_4; l(&[(12. + 7.5 * a.cos(), 12. + 7.5 * a.sin()), (12. + 10.5 * a.cos(), 12. + 10.5 * a.sin())]); } }
     }
+}
+pub fn buchstabe(p: &Painter, r: Rect, n: &str) {
+    let h = n.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    let f = [(103, 76, 196), (58, 134, 214), (46, 160, 97), (217, 142, 28), (190, 80, 140), (70, 150, 160), (150, 110, 80)][h as usize % 7];
+    p.rect_filled(r, r.width() * 0.27, Color32::from_rgb(f.0, f.1, f.2).gamma_multiply(0.85));
+    p.text(r.center(), Align2::CENTER_CENTER, n.chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().to_string(), FontId::new(r.width() * 0.57, FontFamily::Name("fett".into())), Color32::WHITE);
 }
 pub fn sym_ui(ui: &mut Ui, s: Sym, g: f32, c: Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(g), Sense::hover());

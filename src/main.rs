@@ -3,12 +3,15 @@ mod aufraeumen;
 #[cfg(feature = "demo")]
 mod demo;
 mod hw;
+mod icons;
+mod leistung;
 mod live;
 mod programme;
 mod reg;
 mod s_live;
 mod selbst;
 mod tests_hw;
+mod uebersicht;
 mod ui;
 mod updates;
 mod util;
@@ -23,7 +26,7 @@ pub enum Seite { Uebersicht, Prozesse, Sensoren, Hardware, Programme, Updates, A
 use Seite::*;
 const MENUE: &[(&str, &[(Seite, Sym, &str, &str)])] = &[
     ("", &[(Uebersicht, Sym::Haus, "Übersicht", "uebersicht")]),
-    ("ÜBERWACHEN", &[(Prozesse, Sym::Prozesse, "Taskmanager", "prozesse"), (Sensoren, Sym::Sensor, "Sensoren & Zustand", "sensoren"), (Energie, Sym::Blitz, "Akku & Energie", "energie"), (Hardware, Sym::Chip, "Hardware", "hardware"), (Netzwerk, Sym::Netz, "Netzwerk", "netzwerk")]),
+    ("ÜBERWACHEN", &[(Prozesse, Sym::Prozesse, "Taskmanager", "prozesse"), (Sensoren, Sym::Sensor, "Sensoren & Zustand", "sensoren"), (Energie, Sym::Akku, "Akku & Energie", "energie"), (Hardware, Sym::Chip, "Hardware", "hardware"), (Netzwerk, Sym::Netz, "Netzwerk", "netzwerk")]),
     ("PROGRAMME", &[(Programme, Sym::Paket, "Deinstallieren", "programme"), (Updates, Sym::Update, "Updates & Treiber", "updates"), (Autostart, Sym::Start, "Autostart", "autostart")]),
     ("AUFRÄUMEN", &[(Speicher, Sym::Platte, "Speicher", "speicher"), (Doppelte, Sym::Doppelt, "Doppelte Dateien", "doppelte"), (Registry, Sym::Registry, "Registry", "registry")]),
     ("WINDOWS", &[(Reparatur, Sym::Schluessel, "Reparatur & Abstürze", "reparatur"), (Entruempeln, Sym::Schild, "Entrümpeln", "entruempeln"), (Tests, Sym::Test, "Tests", "tests")]),
@@ -44,17 +47,18 @@ pub struct Optionen {
     pub wiederherstellung: bool,
     pub temp_limit: f32,
     pub updates: bool,
+    pub kacheln: Vec<uebersicht::Kachel>,
 }
 impl Default for Optionen {
     fn default() -> Self {
-        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true }
+        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard() }
     }
 }
 impl Optionen {
     fn laden() -> Self {
-        std::fs::read(daten().join("einstellungen.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        std::fs::read(daten().join("einstellungen.json")).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()).map(|mut o| { o.kacheln = uebersicht::pruefen(&o.kacheln); o }).unwrap_or_default()
     }
-    fn speichern(&self) {
+    pub fn speichern(&self) {
         if let Ok(b) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::write(daten().join("einstellungen.json"), b);
         }
@@ -71,6 +75,9 @@ pub struct Gemeinsam {
     pub gehe: Option<Seite>,
     pub zeit: f64,
     pub lief: bool,
+    pub sym: icons::Symbole,
+    /// gefundene Programm-Updates, None = noch nicht gesucht
+    pub zahl_updates: Option<usize>,
 }
 impl Gemeinsam {
     pub fn sag(&mut self, t: impl Into<String>, gut: bool) {
@@ -93,6 +100,7 @@ impl Gemeinsam {
 struct App {
     seite: Seite,
     g: Gemeinsam,
+    ub: uebersicht::Uebersicht,
     lv: s_live::SeiteLive,
     pr: programme::SeiteProgramme,
     up: updates::SeiteUpdates,
@@ -114,8 +122,8 @@ impl App {
         #[allow(unused_mut)]
         let mut a = Self {
             seite: Uebersicht,
-            g: Gemeinsam { live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, zeit: 0.0, lief: false },
-            lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(),
+            g: Gemeinsam { live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, zeit: 0.0, lief: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
+            ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(),
             neu: Default::default(), neu_spaeter: false, neu_von_hand: false, bilder: 0,
             #[cfg(feature = "demo")]
             foto: Default::default(),
@@ -123,6 +131,11 @@ impl App {
         #[cfg(not(feature = "demo"))]
         {
             selbst::aufraeumen();
+            a.wi.hw.merken("hardware");
+            a.wi.erg.merken("ereignisse");
+            a.up.upd.merken("updates");
+            a.up.ger.merken("treiber");
+            a.pr.apps.merken("apps");
             if a.g.opt.updates { a.neu.start(selbst::holen); }
         }
         #[cfg(feature = "demo")]
@@ -221,6 +234,25 @@ impl App {
             self.g.opt.speichern();
         }
     }
+    /// Lädt alle Seiten nach dem Start nacheinander im Hintergrund, höchstens zwei gleichzeitig. Eine geöffnete Seite startet ihre Daten selbst sofort.
+    fn vorladen(&mut self) {
+        let mut n = 0;
+        macro_rules! v { ($l:expr, $f:expr) => { $l.pruef(); if $l.laeuft() { n += 1; } else if $l.nie() && n < 2 { $l.start($f); n += 1; } } }
+        v!(self.pr.liste, |_| Ok(programme::liste()));
+        v!(self.up.auto, |_| updates::autostart_laden());
+        v!(self.wi.plan, |_| windows_seite::plaene());
+        v!(self.wi.hw, |_| windows_seite::hardware_laden());
+        v!(self.up.upd, |_| updates::updates_laden());
+        v!(self.pr.apps, |_| programme::apps_laden());
+        v!(self.wi.erg, |_| windows_seite::ereignisse());
+        v!(self.up.ger, |_| updates::geraete_laden());
+        v!(self.au.kat, aufraeumen::messen);
+        v!(self.au.down, aufraeumen::downloads_laden);
+        v!(self.wi.pkt, |_| windows_seite::punkte());
+        let _ = n;
+        self.pr.nachmessen();
+        self.g.zahl_updates = if self.up.upd.frisch { self.up.upd.da.as_ref().map(|v| v.len()) } else { None };
+    }
     fn update_leiste(&mut self, ui: &mut Ui) {
         if self.neu.pruef() {
             if let Some(f) = self.neu.fehler.clone() { if self.neu_von_hand { self.g.sag(f, false); } }
@@ -316,6 +348,8 @@ impl eframe::App for App {
         let laeuft = self.g.kon.laeuft();
         if self.g.lief && !laeuft && sperre(&self.g.live.d).sensor_status != "ok" { self.g.live.sensor_neu.store(true, std::sync::atomic::Ordering::Relaxed); }
         self.g.lief = laeuft;
+        #[cfg(not(feature = "demo"))]
+        self.vorladen();
         let dunkel = ui.visuals().dark_mode;
         let seite_bg = if dunkel { Color32::from_rgb(31, 32, 41) } else { Color32::WHITE };
         Panel::left("menue").exact_size(216.0).resizable(false).frame(Frame::new().fill(seite_bg).inner_margin(Margin::symmetric(10, 4))).show(ui, |ui| self.menue(ui));
@@ -334,11 +368,11 @@ impl eframe::App for App {
             if gut && self.g.zeit - seit > 9.0 { meldung_weg = true; }
         }
         if meldung_weg { self.g.meldung = None; }
-        hw::GPU_ANSEHEN.store(matches!(self.seite, Sensoren | Tests), std::sync::atomic::Ordering::Relaxed);
+        hw::GPU_ANSEHEN.store(matches!(self.seite, Sensoren | Tests | Energie), std::sync::atomic::Ordering::Relaxed);
         CentralPanel::default().frame(Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin { left: 22, right: 22, top: 18, bottom: 14 })).show(ui, |ui| {
             let g = &mut self.g;
             ui.push_id(self.seite as u8, |ui| match self.seite {
-                Uebersicht => rollen(ui, |ui| self.lv.uebersicht(ui, g)),
+                Uebersicht => rollen(ui, |ui| self.ub.zeigen(ui, g)),
                 Prozesse => self.lv.prozesse(ui, g),
                 Sensoren => rollen(ui, |ui| self.lv.sensoren(ui, g)),
                 Netzwerk => self.lv.netzwerk(ui, g),

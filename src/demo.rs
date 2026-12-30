@@ -9,15 +9,16 @@ pub fn daten() -> Daten {
     Daten {
         takt: 9, cpu_name: "Beispiel-Prozessor".into(), cpu: 23.0, kerne: (0..16).map(|i| 12.0 + (i * 37 % 61) as f32).collect(), mhz: 3870, ram_ges: 32 << 30, ram_belegt: 14_400 << 20,
         cpu_temp: Some(58.0), ram_temp: Some(44.0), cpu_watt: Some(28.4), laufzeit: 3 * 86400 + 5 * 3600, sensor_status: "ok".into(),
-        gpus: vec![Gpu { name: "NVIDIA GeForce RTX 5060 Laptop GPU".into(), last: 34.0, temp: Some(51.0), watt: Some(32.5), takt: Some(1755), luefter: None, vram: Some((2300 << 20, 8 << 30)) }],
-        akku: Some(Akku { prozent: 82.0, netz: true, watt: Some(18.5), volt: Some(16.9), neu_wh: 70.0, jetzt_wh: 64.8, zyklen: Some(112) }),
+        bilanz: crate::leistung::Bilanz { netz: true, laden: 38.4, entladen: 0.0, verbrauch: Some(46.0), genau: false, eingang: Some(84.4), gelernt: true },
+        gpus: vec![Gpu { name: "Intel UHD Graphics".into(), last: 12.0, temp: None, ..Default::default() }, Gpu { nvidia: true, name: "NVIDIA GeForce RTX 5060 Laptop GPU".into(), last: 34.0, temp: Some(51.0), watt: Some(32.5), takt: Some(1755), luefter: None, vram: Some((2300 << 20, 8 << 30)), ..Default::default() }],
+        akku: Some(Akku { prozent: 82.0, netz: true, watt: Some(38.4), volt: Some(16.9), neu_wh: 70.0, jetzt_wh: 64.8, zyklen: Some(112) }),
         ssds: vec![Ssd { name: "Beispiel-SSD 1 TB".into(), groesse: 1_024_000_000_000, art: "NVMe".into(), temp: Some(43.0), gesund: Some(97.0), geschrieben: Some(14_200_000_000_000), gelesen: Some(19_800_000_000_000), stunden: Some(1840), starts: Some(612), fehler: Some(0), ..Default::default() }],
         volumen: vec![Volumen { pfad: r"C:\".into(), name: "Windows".into(), ges: 1_000_000_000_000, frei: 78_000_000_000 }],
         netze: vec![Netz { name: "WLAN".into(), rein: 2_400_000.0, raus: 310_000.0, summe_rein: 18_300_000_000, summe_raus: 2_100_000_000 }],
         prozesse: vec![p(8120, "Bambu Studio.exe", "Halter_v3 – BambuStudio", 0.0, 1480, 0, 0.0, true), p(5216, "chrome.exe", "Onshape – Google Chrome", 7.8, 1920, 420_000, 18.0, false), Proz { eltern: 5216, ..p(5300, "chrome.exe", "", 1.1, 640, 0, 2.0, false) }, Proz { eltern: 5216, ..p(5340, "chrome.exe", "", 0.4, 310, 0, 0.0, false) }, p(9004, "Chiply.exe", "Chiply", 4.1, 310, 0, 9.0, false),
             p(3320, "Lightroom.exe", "Lightroom", 6.2, 3260, 18_400_000, 12.0, false), p(1520, "dwm.exe", "", 1.6, 190, 0, 6.0, false), p(7012, "Quittly.exe", "Quittly", 0.3, 240, 0, 0.0, false), p(2210, "explorer.exe", "Downloads", 0.5, 260, 90_000, 1.0, false),
             p(6400, "OneDrive.exe", "", 0.9, 180, 1_200_000, 0.0, false), p(1100, "svchost.exe", "", 0.4, 95, 12_000, 0.0, false), p(1188, "svchost.exe", "", 0.1, 48, 0, 0.0, false), p(4410, "Discord.exe", "Discord", 1.2, 520, 30_000, 2.0, false), p(4, "System", "", 0.7, 4, 240_000, 0.0, false), p(1890, "MsMpEng.exe", "", 0.8, 310, 600_000, 0.0, false), p(7740, "Spotify.exe", "Spotify", 0.6, 380, 0, 1.0, false), p(5588, "Pickly.exe", "Pickly", 0.2, 210, 0, 0.0, false)],
-        v: Verlauf { cpu: w(120, 24.0, 16.0, 0.0), ram: w(120, 45.0, 2.0, 1.0), gpu: w(120, 32.0, 14.0, 2.0), cpu_temp: w(120, 57.0, 5.0, 0.5), gpu_temp: w(120, 50.0, 3.0, 2.4), rein: w(120, 1_800_000.0, 1_400_000.0, 1.0), raus: w(120, 300_000.0, 200_000.0, 3.0), akku: w(120, 18.0, 3.0, 1.2) },
+        v: Verlauf { cpu: w(120, 24.0, 16.0, 0.0), ram: w(120, 45.0, 2.0, 1.0), cpu_temp: w(120, 57.0, 5.0, 0.5), gpus: vec![(w(120, 14.0, 9.0, 1.0), Default::default()), (w(120, 32.0, 14.0, 2.0), w(120, 50.0, 3.0, 2.4))], rein: w(120, 1_800_000.0, 1_400_000.0, 1.0), raus: w(120, 300_000.0, 200_000.0, 3.0), laden: w(120, 38.0, 1.0, 1.2), verbrauch: w(120, 46.0, 9.0, 0.3), eingang: w(120, 84.0, 9.5, 0.3) },
         ..Default::default()
     }
 }
@@ -45,6 +46,10 @@ pub fn mehr(a: &mut App) {
     a.wi.hw.da = Some(vec![h("Windows", &[("Version", "Microsoft Windows 11 Pro 25H2"), ("Build", "26200")]), h("Gerät", &[("Modell", "Beispiel Laptop"), ("BIOS", "1.14, 2026-09-02"), ("Secure Boot", "an")]), h("Prozessor", &[("Modell", "Beispiel-Prozessor"), ("Kerne", "8 Kerne, 16 Threads"), ("Grundtakt", "2600 MHz")]), h("Arbeitsspeicher", &[("Modul 1", "16 GB DDR5, 5600 MT/s"), ("Modul 2", "16 GB DDR5, 5600 MT/s")]), h("Grafik", &[("NVIDIA GeForce RTX 5060 Laptop GPU", "Treiber vom 2026-12-09, 2560 x 1600 @ 165 Hz")])]);
     a.wi.plan.da = Some(vec![Plan { id: "a".into(), name: "Ausbalanciert".into(), an: true }, Plan { id: "b".into(), name: "Höchstleistung".into(), an: false }, Plan { id: "c".into(), name: "Energiesparmodus".into(), an: false }]);
     a.wi.erg.da = Some(vec![]);
+    a.g.zahl_updates = Some(4);
+    for (i, n) in ["notepad.exe", "regedit.exe", "explorer.exe"].iter().enumerate() { if let Some(b) = crate::icons::laden(&crate::util::windir().join(n).display().to_string()) { a.g.sym.setzen(&format!("demo{i}"), b); } }
+    if let Some(v) = &mut a.pr.liste.da { for (i, p) in v.iter_mut().enumerate() { p.icon = format!("demo{}", i % 4); } }
+    if std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { a.ub.bearbeiten = true; }
     a.te.demo();
 }
 #[derive(Default)]

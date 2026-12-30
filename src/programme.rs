@@ -22,6 +22,7 @@ pub struct Prg {
     pub befehl: String,
     pub schluessel: String,
     pub hklm: bool,
+    pub icon: String,
 }
 impl Prg {
     fn w(&self) -> Wurzel {
@@ -45,12 +46,55 @@ pub fn liste() -> Vec<Prg> {
             }
             let d = t("InstallDate");
             let datum = if d.len() == 8 && d.bytes().all(|c| c.is_ascii_digit()) { format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..]) } else { String::new() };
-            v.push(Prg { name, version: t("DisplayVersion"), firma: t("Publisher"), datum, groesse: s.get_u32("EstimatedSize").unwrap_or(0) as u64 * 1024, ort: t("InstallLocation").trim_matches('"').trim_end_matches('\\').into(), befehl: b, schluessel: pf, hklm: w == Wurzel::Hklm });
+            let icon = symbol_von(&t("DisplayIcon"), &k, &t("InstallLocation"), &name, &b);
+            v.push(Prg { icon, name, version: t("DisplayVersion"), firma: t("Publisher"), datum, groesse: s.get_u32("EstimatedSize").unwrap_or(0) as u64 * 1024, ort: t("InstallLocation").trim_matches('"').trim_end_matches('\\').into(), befehl: b, schluessel: pf, hklm: w == Wurzel::Hklm });
         }
     }
     v.sort_by_key(|p| p.name.to_lowercase());
     v.dedup_by(|a, b| a.name == b.name && a.version == b.version && a.befehl == b.befehl);
     v
+}
+fn exe_im_ordner(o: &Path, name: &str) -> Option<PathBuf> {
+    if !Schutz::system().erlaubt(o) { return None; }
+    let mut v: Vec<(bool, u64, PathBuf)> = std::fs::read_dir(o).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+        .filter(|p| { let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase(); !n.contains("unins") && !n.contains("setup") && !n.contains("crash") && !n.contains("update") })
+        .map(|p| (passt(&p.file_stem().unwrap_or_default().to_string_lossy(), name).is_some(), p.metadata().map(|m| m.len()).unwrap_or(0), p)).collect();
+    v.sort();
+    v.pop().map(|x| x.2)
+}
+/// MSI-Pakete legen ihr Symbol unter einer umgestellten Produktnummer ab
+fn produktnummer(guid: &str) -> Option<String> {
+    let g: Vec<char> = guid.trim_matches(['{', '}']).chars().filter(|c| *c != '-').collect();
+    if g.len() != 32 || !g.iter().all(|c| c.is_ascii_hexdigit()) { return None; }
+    let mut o = String::new();
+    let mut i = 0;
+    for l in [8, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2] { o.extend(g[i..i + l].iter().rev()); i += l; }
+    Some(o.to_uppercase())
+}
+/// Woher kommt das Symbol? Eintrag des Programms, sonst MSI, sonst die passende EXE im Installationsordner
+fn symbol_von(eintrag: &str, schl: &str, ort: &str, name: &str, befehl: &str) -> String {
+    let (p, n) = crate::icons::trennen(eintrag);
+    if Path::new(&p).is_file() { return format!("{p},{n}"); }
+    if let Some(m) = produktnummer(schl) {
+        for (w, b) in [(Wurzel::Hklm, r"SOFTWARE\Classes\Installer\Products"), (Wurzel::Hkcu, r"SOFTWARE\Microsoft\Installer\Products")] {
+            let i = reg::auf(w, &format!(r"{b}\{m}")).map(|k| reg::text(&k, "ProductIcon")).unwrap_or_default();
+            if Path::new(&crate::icons::trennen(&i).0).is_file() { return i; }
+        }
+    }
+    let ort = ort.trim_matches('"');
+    if !ort.is_empty() { if let Some(e) = exe_im_ordner(Path::new(ort), name) { return e.display().to_string(); } }
+    match zerlegen(befehl, |x| x.is_file()) {
+        Some((e, _)) if e.is_file() && !e.starts_with(windir()) => e.parent().and_then(|o| exe_im_ordner(o, name)).unwrap_or(e).display().to_string(),
+        _ => String::new(),
+    }
+}
+/// Ordner zum Nachmessen, wenn das Programm keine Größe angibt. Nur, wenn er eindeutig zu diesem Programm gehört.
+fn messordner(p: &Prg, alle: &[Prg]) -> Option<PathBuf> {
+    let s = Schutz::system();
+    let gut = |o: &Path| s.erlaubt(o) && o.is_dir() && !fremd(o, p, alle);
+    if !p.ort.is_empty() { let o = PathBuf::from(&p.ort); if gut(&o) { return Some(o); } }
+    let von = [crate::icons::trennen(&p.icon).0, zerlegen(&p.befehl, |x| x.is_file()).map(|x| x.0.display().to_string()).unwrap_or_default()];
+    von.iter().filter(|x| !x.is_empty()).find_map(|x| Path::new(x).ancestors().skip(1).take(3).find(|o| passt(&name(o), &p.name).is_some() && gut(o)).map(|o| o.to_path_buf()))
 }
 /// Umgebungsvariablen wie %ProgramFiles% ersetzen
 pub fn ausschreiben(s: &str) -> String {
@@ -280,9 +324,11 @@ fn reste_loeschen(v: Vec<Rest>, name: String) -> Erg<String> {
 }
 
 // ------------------------------------------------------------------ Windows-Apps
-#[derive(Clone, serde::Deserialize, Default)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Apx {
+    pub ordner: Option<String>,
+    pub logo: String,
     pub name: String,
     pub voll: String,
     pub anzeige: Option<String>,
@@ -293,16 +339,25 @@ const APPS: &[(&str, &str)] = &[("Microsoft.XboxGamingOverlay", "Xbox Game Bar")
     ("Microsoft.YourPhone", "Smartphone-Link"), ("Microsoft.ZuneMusic", "Medienwiedergabe"), ("Microsoft.ZuneVideo", "Filme & TV"), ("Clipchamp.Clipchamp", "Clipchamp"), ("MSTeams", "Microsoft Teams"), ("Microsoft.People", "Kontakte"), ("Microsoft.Copilot", "Copilot"), ("Microsoft.OutlookForWindows", "Outlook (neu)"), ("Microsoft.Todos", "Microsoft To Do"), ("Microsoft.MicrosoftStickyNotes", "Kurznotizen"), ("Microsoft.PowerAutomateDesktop", "Power Automate"), ("MicrosoftCorporationII.QuickAssist", "Remotehilfe"), ("Microsoft.WindowsMaps", "Karten"), ("Microsoft.Windows.DevHome", "Dev Home")];
 const APPS_BEHALTEN: &[&str] = &["Microsoft.WindowsStore", "Microsoft.StorePurchaseApp", "Microsoft.DesktopAppInstaller", "Microsoft.SecHealthUI", "Microsoft.Winget.Source", "Microsoft.WindowsNotepad", "Microsoft.WindowsCalculator", "Microsoft.Windows.Photos", "Microsoft.ScreenSketch", "Microsoft.WindowsTerminal", "Microsoft.Paint", "MicrosoftWindows.Client.WebExperience", "AppUp.IntelGraphicsExperience", "NVIDIACorp.NVIDIAControlPanel", "RealtekSemiconductorCorp"];
 const APPS_GESPERRT: &[&str] = &["Microsoft.WindowsStore", "Microsoft.StorePurchaseApp", "Microsoft.DesktopAppInstaller", "Microsoft.SecHealthUI", "Microsoft.Winget.Source"];
-fn apps_laden() -> Erg<Vec<Apx>> {
+pub fn apps_laden() -> Erg<Vec<Apx>> {
     let mut v: Vec<Apx> = ps_json("$s=@{};try{Get-StartApps|%{$i=$_.AppID.IndexOf('!');if($i -gt 0){$s[$_.AppID.Substring(0,$i)]=$_.Name}}}catch{};\
         @(Get-AppxPackage|?{-not $_.IsFramework -and -not $_.IsResourcePackage -and -not $_.NonRemovable -and $_.SignatureKind -ne 'System'}|\
-        Select-Object @{n='Name';e={$_.Name}},@{n='Voll';e={$_.PackageFullName}},@{n='Anzeige';e={$s[$_.PackageFamilyName]}},@{n='Version';e={\"$($_.Version)\"}})|ConvertTo-Json -Compress")?;
+        Select-Object @{n='Name';e={$_.Name}},@{n='Voll';e={$_.PackageFullName}},@{n='Anzeige';e={$s[$_.PackageFamilyName]}},@{n='Ordner';e={$_.InstallLocation}},@{n='Version';e={\"$($_.Version)\"}})|ConvertTo-Json -Compress")?;
     v.retain(|a| !APPS_GESPERRT.contains(&a.name.as_str()));
+    for a in &mut v { a.logo = a.ordner.as_deref().and_then(crate::icons::app_logo).unwrap_or_default(); }
     v.sort_by_key(|a| app_name(a).to_lowercase());
     Ok(v)
 }
 #[cfg(test)]
-pub fn echt() -> Vec<(&'static str, Erg<String>)> { vec![("Apps", apps_laden().map(|v| format!("{} {:?}", v.len(), v.iter().take(6).map(app_name).collect::<Vec<_>>()))), ("Programme", Ok(format!("{} {:?}", liste().len(), liste().iter().take(4).map(|p| (p.name.clone(), zerlegen(&p.befehl, |x| x.is_file()).is_some())).collect::<Vec<_>>())))] }
+pub fn echt() -> Vec<(&'static str, Erg<String>)> {
+    let l = liste();
+    let mit = l.iter().filter(|p| crate::icons::laden(&p.icon).is_some()).count();
+    let ohne: Vec<&Prg> = l.iter().filter(|p| p.groesse == 0).collect();
+    let mess = ohne.iter().filter_map(|p| messordner(p, &l).map(|o| (p.name.clone(), o.display().to_string()))).collect::<Vec<_>>();
+    let logos = apps_laden().map(|v| (v.iter().filter(|a| crate::icons::laden(&a.logo).is_some()).count(), v.len()));
+    vec![("Symbole", if mit * 2 > l.len() { Ok(format!("{mit} von {}, Apps {logos:?}", l.len())) } else { Err(format!("nur {mit} von {}", l.len())) }), ("Größen", Ok(format!("{} ohne Angabe, {} messbar: {:?}", ohne.len(), mess.len(), mess.iter().take(6).collect::<Vec<_>>()))),
+        ("Apps", apps_laden().map(|v| format!("{} {:?}", v.len(), v.iter().take(6).map(app_name).collect::<Vec<_>>()))), ("Programme", Ok(format!("{} {:?}", liste().len(), liste().iter().take(4).map(|p| (p.name.clone(), zerlegen(&p.befehl, |x| x.is_file()).is_some())).collect::<Vec<_>>())))]
+}
 #[cfg(test)]
 pub fn skripte() { let _ = apps_laden(); }
 fn app_name(a: &Apx) -> String {
@@ -324,8 +379,27 @@ pub struct SeiteProgramme {
     pub apps: Laden<Vec<Apx>>,
     app_wahl: HashSet<String>,
     app_lief: bool,
+    groessen: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+    misst: Option<Job<()>>,
+    gemessen: bool,
 }
 impl SeiteProgramme {
+    /// Fehlende Größen im Hintergrund nachmessen und merken
+    pub fn nachmessen(&mut self) {
+        if self.misst.as_ref().is_some_and(|j| j.fertig().is_some()) { self.misst = None; self.gemessen = true; }
+        if self.misst.is_some() || self.gemessen || !self.liste.frisch { return; }
+        let (l, z) = (self.liste.da.clone().unwrap_or_default(), self.groessen.clone());
+        self.misst = Some(Job::start(move |f| {
+            let datei = daten().join("Zwischenstand").join("groessen.json");
+            if let Some(m) = std::fs::read(&datei).ok().and_then(|b| serde_json::from_slice(&b).ok()) { *sperre(&z) = m; }
+            for p in l.iter().filter(|p| p.groesse == 0) {
+                if let Some(o) = messordner(p, &l) { let g = ordnergroesse(&o, f); sperre(&z).insert(p.schluessel.clone(), g); } else { sperre(&z).remove(&p.schluessel); }
+            }
+            let _ = std::fs::create_dir_all(datei.parent().unwrap());
+            if let Ok(b) = serde_json::to_vec(&*sperre(&z)) { let _ = std::fs::write(datei, b); }
+            Ok(())
+        }));
+    }
     fn suche_reste(&mut self, p: Prg, weg: bool) {
         self.reste = Default::default();
         self.reste_von = Some((p.clone(), weg));
@@ -378,6 +452,8 @@ impl SeiteProgramme {
                 if ui.add_enabled(sel.as_ref().is_some_and(|p| Path::new(&p.ort).is_dir()), Button::new("Ordner öffnen")).clicked() { oeffnen(&sel.unwrap().ort); }
             });
         });
+        let nach = sperre(&self.groessen).clone();
+        for p in v.iter_mut().filter(|p| p.groesse == 0) { p.groesse = nach.get(&p.schluessel).copied().unwrap_or(0); }
         let s = self.sort;
         v.sort_by(|a, b| {
             let o = match s.0 { 0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()), 1 => a.firma.to_lowercase().cmp(&b.firma.to_lowercase()), 2 => a.groesse.cmp(&b.groesse), 3 => a.datum.cmp(&b.datum), _ => a.version.cmp(&b.version) };
@@ -390,9 +466,9 @@ impl SeiteProgramme {
             .body(|b| b.rows(30.0, v.len(), |mut r| {
                 let p = &v[r.index()];
                 r.set_selected(self.gewaehlt.as_ref() == Some(&p.schluessel));
-                r.col(|ui| { buchstabe(ui, &p.name); ui.add(Label::new(&p.name).truncate()); });
+                r.col(|ui| { g.sym.zeigen(ui, &p.icon, &p.name, 22.0); ui.add(Label::new(&p.name).truncate()); });
                 r.col(|ui| { let c = schwach(ui); ui.add(Label::new(RichText::new(&p.firma).color(c)).truncate()); });
-                r.col(|ui| { ui.label(if p.groesse > 0 { gr(p.groesse) } else { "–".into() }); });
+                r.col(|ui| { if p.groesse > 0 { ui.label(gr(p.groesse)); } else { leise(ui, if self.misst.is_some() { "…" } else { "–" }).on_hover_text("Das Programm gibt seine Größe nicht an, und sein Ordner ist nicht eindeutig."); } });
                 r.col(|ui| { ui.label(if p.datum.is_empty() { "–" } else { &p.datum }); });
                 r.col(|ui| { ui.add(Label::new(&p.version).truncate()); });
                 let a = r.response();
@@ -486,19 +562,11 @@ impl SeiteProgramme {
             .body(|b| b.rows(30.0, v.len(), |mut r| {
                 let a = &v[r.index()];
                 r.col(|ui| { let mut an = self.app_wahl.contains(&a.voll); if ui.checkbox(&mut an, "").changed() { if an { self.app_wahl.insert(a.voll.clone()); } else { self.app_wahl.remove(&a.voll); } } });
-                r.col(|ui| { buchstabe(ui, &app_name(a)); ui.add(Label::new(app_name(a)).truncate()); if APPS_BEHALTEN.iter().any(|x| a.name.starts_with(x)) { marke(ui, "besser behalten", MITTEL); } });
+                r.col(|ui| { g.sym.zeigen(ui, &a.logo, &app_name(a), 22.0); ui.add(Label::new(app_name(a)).truncate()); if APPS_BEHALTEN.iter().any(|x| a.name.starts_with(x)) { marke(ui, "besser behalten", MITTEL); } });
                 r.col(|ui| { let c = schwach(ui); ui.add(Label::new(RichText::new(&a.name).color(c)).truncate()); });
                 r.col(|ui| { ui.label(&a.version); });
             }));
     }
-}
-fn buchstabe(ui: &mut Ui, n: &str) {
-    let h = n.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-    let f = [(103, 76, 196), (58, 134, 214), (46, 160, 97), (217, 142, 28), (190, 80, 140), (70, 150, 160), (150, 110, 80)][h as usize % 7];
-    let c = Color32::from_rgb(f.0, f.1, f.2);
-    let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-    ui.painter().rect_filled(r, 6.0, c.gamma_multiply(0.85));
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, n.chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().to_string(), FontId::new(12.5, FontFamily::Name("fett".into())), Color32::WHITE);
 }
 
 #[cfg(test)]
@@ -516,6 +584,24 @@ mod tests {
         for (e, p) in [("Microsoft", "Microsoft Teams"), ("Common Files", "Common Files"), ("Git", "Git"), ("Google", "Google Chrome"), ("Adobe", "Adobe Lightroom"), ("Temp", "Temp"), ("Foto", "Fotobuch Programm Deluxe"), ("Fotob", "Fotobuch Programm"), ("NVIDIA Corporation", "NVIDIA Corporation"), ("", "")] {
             assert_eq!(passt(e, p), None, "{e} / {p}");
         }
+    }
+    #[test]
+    fn msi_nummer() {
+        assert_eq!(produktnummer("{12345678-ABCD-EF01-2345-6789ABCDEF01}").unwrap(), "87654321DCBA10FE32547698BADCFE10");
+        assert!(produktnummer("Foo").is_none());
+    }
+    #[test]
+    fn nachmessen() {
+        let o = env("LOCALAPPDATA").join(r"RiglyT\Messprogramm\bin");
+        std::fs::create_dir_all(&o).unwrap();
+        std::fs::write(o.join("messprogramm.exe"), [0u8; 3000]).unwrap();
+        let p = Prg { name: "Messprogramm 1.0".into(), icon: o.join("messprogramm.exe").display().to_string(), schluessel: "a".into(), ..Default::default() };
+        assert_eq!(messordner(&p, &[p.clone()]).unwrap(), o.parent().unwrap());
+        // Teilt sich der Ordner mit einem anderen Programm oder heißt er anders, wird nichts behauptet
+        let q = Prg { name: "Anderes".into(), ort: o.display().to_string(), schluessel: "b".into(), ..Default::default() };
+        assert!(messordner(&p, &[p.clone(), q]).is_none());
+        assert!(messordner(&Prg { name: "Ganz was anderes".into(), ..p.clone() }, &[]).is_none());
+        assert_eq!(exe_im_ordner(&o, "Messprogramm").unwrap(), o.join("messprogramm.exe"));
     }
     #[test]
     fn befehle() {

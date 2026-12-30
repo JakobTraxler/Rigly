@@ -16,18 +16,18 @@ pub struct SeiteLive {
     verb: Laden<Vec<crate::windows_seite::Verbindung>>,
     netz_suche: String,
 }
-fn grad(t: Option<f32>) -> String {
+pub fn grad(t: Option<f32>) -> String {
     t.map(|t| format!("{t:.0} °C")).unwrap_or("–".into())
 }
-fn dauer(s: u64) -> String {
+pub fn dauer(s: u64) -> String {
     let (t, h, m) = (s / 86400, s / 3600 % 24, s / 60 % 60);
     if t > 0 { format!("{t} Tage {h} Std.") } else { format!("{h} Std. {m} Min.") }
 }
-fn rate(b: f64) -> String {
+pub fn rate(b: f64) -> String {
     format!("{}/s", gr(b as u64))
 }
-struct Punkt(Color32, String, Option<(Seite, &'static str)>);
-fn befund(d: &Daten) -> Vec<Punkt> {
+pub struct Punkt(pub Color32, pub String, pub Option<(Seite, &'static str)>);
+pub fn befund(d: &Daten) -> Vec<Punkt> {
     let mut v = vec![];
     for p in d.prozesse.iter().filter(|p| p.haengt) {
         v.push(Punkt(SCHLECHT, format!("{} reagiert nicht mehr", if p.titel.is_empty() { &p.name } else { &p.titel }), Some((Seite::Prozesse, "Ansehen"))));
@@ -59,98 +59,6 @@ fn befund(d: &Daten) -> Vec<Punkt> {
     v
 }
 impl SeiteLive {
-    pub fn uebersicht(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        let d = sperre(&g.live.d).clone();
-        let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
-        kopf(ui, "Übersicht", &format!("{pc} · {} · läuft seit {}", d.cpu_name, dauer(d.laufzeit)));
-        if d.takt == 0 {
-            ui.spinner();
-            return;
-        }
-        let ak = akzent(ui);
-        let gpu = d.gpus.iter().max_by(|a, b| a.temp.is_some().cmp(&b.temp.is_some()).then(a.last.total_cmp(&b.last))).cloned().unwrap_or_default();
-        let ram = d.ram_belegt as f32 / d.ram_ges.max(1) as f32 * 100.0;
-        ui.columns(3, |c| {
-            let kachel = |ui: &mut Ui, t: &str, w: f32, z1: String, z2: String, v: &std::collections::VecDeque<f32>, f: Color32| {
-                karte(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ring(ui, w / 100.0, 78.0, f, &format!("{w:.0} %"));
-                        ui.add_space(4.0);
-                        ui.vertical(|ui| {
-                            ui.add_space(6.0);
-                            ui.label(fett(t, 15.0));
-                            ui.label(z1);
-                            let s = schwach(ui);
-                            ui.add(Label::new(RichText::new(z2).size(12.5).color(s)).truncate());
-                        });
-                    });
-                    kurve(ui, &[(v, f)], 100.0, vec2(ui.available_width(), 54.0));
-                });
-            };
-            kachel(&mut c[0], "Prozessor", d.cpu, format!("{}{}", if d.temp_grob && d.cpu_temp.is_some() { "ca. " } else { "" }, grad(d.cpu_temp)),
-                format!("{}{}", if d.mhz > 0 { format!("{} GHz", zahl(d.mhz as f64 / 1000.0, 2)) } else { String::new() }, d.cpu_watt.map(|w| format!(" · {w:.0} W")).unwrap_or_default()), &d.v.cpu, ak);
-            kachel(&mut c[1], "Arbeitsspeicher", ram, format!("{} von {}", gib(d.ram_belegt), gib(d.ram_ges)), d.ram_temp.map(|t| format!("{t:.0} °C")).unwrap_or(format!("{} frei", gib(d.ram_ges.saturating_sub(d.ram_belegt)))), &d.v.ram, BLAU);
-            kachel(&mut c[2], "Grafik", gpu.last, grad(gpu.temp), gpu.name.clone(), &d.v.gpu, GUT);
-        });
-        ui.add_space(4.0);
-        karte(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(fett("Was fällt auf?", 16.0));
-            for Punkt(c, t, z) in befund(&d) {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(12.0, 24.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 5.0, c);
-                    ui.label(t);
-                    if let Some((s, k)) = z {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| if ui.button(k).clicked() { g.gehe = Some(s); });
-                    }
-                });
-            }
-        });
-        ui.columns(2, |c| {
-            karte(&mut c[0], |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(fett("Laufwerke", 16.0));
-                for v in &d.volumen {
-                    let b = 1.0 - v.frei as f32 / v.ges.max(1) as f32;
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} {}", v.pfad.trim_end_matches('\\'), v.name));
-                        let s = schwach(ui);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{} von {} frei", gr(v.frei), gr(v.ges))).color(s)));
-                    });
-                    balken(ui, b, ui.available_width(), 8.0, ampel(b * 100.0, 80.0, 92.0));
-                }
-            });
-            karte(&mut c[1], |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(fett("Zustand", 16.0));
-                for s in d.ssds.iter().filter(|s| s.gesund.is_some() || s.temp.is_some()) {
-                    ui.horizontal(|ui| {
-                        ui.add(Label::new(&s.name).truncate());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if let Some(x) = s.gesund { marke(ui, &format!("{x:.0} % gesund"), if x < 20.0 { SCHLECHT } else if x < 50.0 { MITTEL } else { GUT }); }
-                            ui.label(grad(s.temp));
-                        });
-                    });
-                }
-                match &d.akku {
-                    Some(a) => {
-                        let h = if a.neu_wh > 0.0 { a.jetzt_wh / a.neu_wh * 100.0 } else { 0.0 };
-                        ui.horizontal(|ui| {
-                            ui.label(format!("Akku {:.0} %", a.prozent));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if h > 0.0 { marke(ui, &format!("{h:.0} % Kapazität"), if h < 60.0 { SCHLECHT } else if h < 75.0 { MITTEL } else { GUT }); }
-                                ui.label(match a.watt { Some(w) if w > 0.1 => format!("lädt mit {} W", zahl(w as f64, 1)), Some(w) if w < -0.1 => format!("braucht {} W", zahl(-w as f64, 1)), _ => if a.netz { "am Netz".into() } else { String::new() } });
-                            });
-                        });
-                    }
-                    None => { leise(ui, "Kein Akku gefunden."); }
-                }
-            });
-        });
-    }
-
     pub fn prozesse(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         let d = sperre(&g.live.d).clone();
         kopf(ui, "Taskmanager", &format!("{} Prozesse · CPU {:.0} % · {} RAM belegt · CPU {} · GPU {}", d.prozesse.len(), d.cpu, gib(d.ram_belegt), grad(d.cpu_temp), grad(d.gpus.iter().filter_map(|g| g.temp).reduce(f32::max))));
@@ -228,6 +136,7 @@ impl SeiteLive {
                         let auf = self.offen.contains(&p.pid);
                         if pfeil(ui, auf).clicked() { if auf { self.offen.remove(&p.pid); } else { self.offen.insert(p.pid); } }
                     } else if !teil { ui.add_space(20.0); }
+                    g.sym.zeigen(ui, &p.exe.as_ref().map(|e| e.display().to_string()).unwrap_or_default(), &p.name, 18.0);
                     if p.haengt { marke(ui, "reagiert nicht", SCHLECHT); }
                     ui.label(if anz > 1 { format!("{} ({anz})", p.name) } else { p.name.clone() });
                     if !p.titel.is_empty() && !teil { let c = schwach(ui); ui.add(Label::new(RichText::new(&p.titel).size(12.5).color(c)).truncate()); }
@@ -297,8 +206,9 @@ impl SeiteLive {
                 ui.add_space(4.0);
                 let n = d.kerne.len().max(1);
                 let sp = 8.min(n);
+                let voll = ui.available_width();
                 egui::Grid::new("kerne").spacing([6.0, 5.0]).show(ui, |ui| {
-                    let b = (ui.available_width() - 6.0 * sp as f32) / sp as f32;
+                    let b = (voll - 6.0 * (sp as f32 - 1.0)) / sp as f32;
                     for (i, k) in d.kerne.iter().enumerate() {
                         let (r, a) = ui.allocate_exact_size(vec2(b.max(18.0), 24.0), Sense::hover());
                         ui.painter().rect_filled(r, 4.0, ui.visuals().widgets.inactive.bg_fill);
@@ -314,7 +224,7 @@ impl SeiteLive {
                 karte(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| { ui.add(Label::new(fett(&x.name, 16.0)).truncate()); ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(fett(grad(x.temp), 18.0))); });
-                    if i == 0 { kurve(ui, &[(&d.v.gpu, GUT), (&d.v.gpu_temp, SCHLECHT)], 100.0, vec2(ui.available_width(), 90.0)); }
+                    if let Some(v) = d.v.gpus.get(i) { kurve(ui, &[(&v.0, GUT), (&v.1, SCHLECHT)], 100.0, vec2(ui.available_width(), 90.0)); }
                     zeile(ui, "Auslastung", format!("{:.0} %", x.last));
                     if let Some(t) = x.takt { zeile(ui, "Takt", format!("{t} MHz")); }
                     if let Some(w) = x.watt { zeile(ui, "Verbrauch", format!("{} W", zahl(w as f64, 1))); }
@@ -332,7 +242,7 @@ impl SeiteLive {
                     });
                     ui.horizontal(|ui| {
                         if !s.art.is_empty() { marke(ui, &s.art, BLAU); }
-                        marke(ui, &gr(s.groesse), BLAU);
+                        marke(ui, &gr_dez(s.groesse), BLAU);
                         if s.warnung { marke(ui, "Warnung vom Laufwerk", SCHLECHT); }
                     });
                     if let Some(x) = s.gesund {
@@ -342,8 +252,8 @@ impl SeiteLive {
                         leise(ui, "Dieses Laufwerk gibt keine Restlebensdauer aus.");
                     }
                     if s.temp.is_some() { zeile(ui, "Temperatur", grad(s.temp)); }
-                    if let Some(x) = s.geschrieben { zeile(ui, "Geschrieben", gr(x)); }
-                    if let Some(x) = s.gelesen { zeile(ui, "Gelesen", gr(x)); }
+                    if let Some(x) = s.geschrieben { zeile(ui, "Geschrieben", gr_dez(x)); }
+                    if let Some(x) = s.gelesen { zeile(ui, "Gelesen", gr_dez(x)); }
                     if let Some(x) = s.stunden { zeile(ui, "Betriebsstunden", format!("{x} h")); }
                     if let Some(x) = s.starts { zeile(ui, "Einschaltvorgänge", x.to_string()); }
                     if let Some(x) = s.fehler { zeile(ui, "Datenfehler", x.to_string()); }

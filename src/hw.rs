@@ -75,7 +75,7 @@ fn gpu_aufteilen(v: &[(String, f64)]) -> (HashMap<u32, f32>, HashMap<String, f32
         let Some((pid, rest)) = r.split_once("_luid_") else { continue };
         let Some((luid, eng)) = rest.split_once("_phys_") else { continue };
         *p.entry((pid.parse().unwrap_or(0), format!("{luid}{eng}"))).or_default() += w;
-        *k.entry((luid.to_string(), eng.to_string())).or_default() += w;
+        *k.entry((luid.to_lowercase(), eng.to_string())).or_default() += w;
     }
     let (mut a, mut b): (HashMap<u32, f32>, HashMap<String, f32>) = Default::default();
     for ((pid, _), w) in p {
@@ -181,54 +181,122 @@ impl Nvml {
         }
     }
 }
-pub struct GpuMesser {
-    nv: Option<Nvml>,
-    versucht: bool,
-}
 pub fn netzbetrieb() -> bool {
     use windows::Win32::System::Power::*;
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut s).is_err() || s.ACLineStatus != 0 }
 }
+/// Eine Grafikkarte, wie Windows sie kennt
+#[derive(Clone, Debug)]
+pub struct Karte { pub name: String, pub nvidia: bool, pub luid: (u32, i32), pub schluessel: String }
+pub fn karten() -> Vec<Karte> {
+    use windows::Win32::Graphics::Dxgi::*;
+    let mut v: Vec<Karte> = vec![];
+    unsafe {
+        let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() else { return v };
+        for i in 0..16 {
+            let Ok(a) = f.EnumAdapters1(i) else { break };
+            let Ok(d) = a.GetDesc1() else { continue };
+            // reine Software-Grafik überspringen
+            if d.Flags & 2 != 0 || d.VendorId == 0x1414 { continue; }
+            let luid = (d.AdapterLuid.LowPart, d.AdapterLuid.HighPart);
+            if v.iter().any(|k| k.luid == luid) { continue; }
+            let name = String::from_utf16_lossy(d.Description.split(|x| *x == 0).next().unwrap_or(&[]));
+            v.push(Karte { name: name.replace("(R)", "").replace("(TM)", "").trim().into(), nvidia: d.VendorId == 0x10DE, luid, schluessel: luid_text(luid) });
+        }
+    }
+    v
+}
+/// So schreibt Windows die Karte in den Leistungsindikatoren: 0x00000000_0x0000ABCD
+fn luid_text(l: (u32, i32)) -> String { format!("0x{:08x}_0x{:08x}", l.1, l.0) }
+/// Temperatur aus der Windows-Grafikschicht (gleiche Quelle wie der Taskmanager), ohne die NVIDIA-Schnittstelle zu öffnen
+fn temp_windows(luid: (u32, i32)) -> Option<f32> {
+    #[repr(C)]
+    struct Auf { lo: u32, hi: i32, h: u32 }
+    #[repr(C)]
+    struct Frage { h: u32, art: i32, p: *mut c_void, n: u32 }
+    #[repr(C)]
+    struct Zu { h: u32 }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Leistung { karte: u32, takt: u64, takt_max: u64, takt_oc: u64, bandbreite: u64, pcie: u64, luefter: u32, watt: u32, temp: u32, zustand: u8 }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn D3DKMTOpenAdapterFromLuid(a: *mut Auf) -> i32;
+        fn D3DKMTQueryAdapterInfo(a: *const Frage) -> i32;
+        fn D3DKMTCloseAdapter(a: *const Zu) -> i32;
+    }
+    unsafe {
+        let mut a = Auf { lo: luid.0, hi: luid.1, h: 0 };
+        if D3DKMTOpenAdapterFromLuid(&mut a) != 0 { return None; }
+        let mut l = Leistung::default();
+        let r = D3DKMTQueryAdapterInfo(&Frage { h: a.h, art: 62, p: &mut l as *mut _ as _, n: std::mem::size_of::<Leistung>() as u32 });
+        D3DKMTCloseAdapter(&Zu { h: a.h });
+        let t = l.temp as f32 / 10.0;
+        (r == 0 && t > 5.0 && t < 130.0).then_some(t)
+    }
+}
+/// CPU-Verbrauch aus den Energiezählern von Windows 11 (ohne Zusatztreiber, falls der Laptop sie anbietet)
+pub struct Energiezaehler(Pdh);
+impl Energiezaehler {
+    pub fn neu() -> Self { Self(Pdh::neu(r"\Energy Meter(*)\Power")) }
+    pub fn cpu(&mut self) -> Option<f32> { cpu_energie(&self.0.lesen()) }
+}
+fn cpu_energie(v: &[(String, f64)]) -> Option<f32> {
+    // Milliwatt; PKG ist der ganze Prozessor, PP0/PP1 sind Teile davon
+    let s: f64 = v.iter().filter(|x| x.0.to_uppercase().ends_with("PKG")).map(|x| x.1 / 1000.0).sum();
+    (s > 0.2 && s < 500.0).then_some(s as f32)
+}
+pub struct GpuMesser {
+    nv: Option<Nvml>,
+    versucht: bool,
+    karten: Vec<Karte>,
+    n: u32,
+}
 impl GpuMesser {
     pub fn neu() -> Self {
-        Self { nv: None, versucht: false }
+        Self { nv: None, versucht: false, karten: vec![], n: 0 }
     }
     pub fn lesen(&mut self, luids: &HashMap<String, f32>) -> Vec<Gpu> {
-        if !netzbetrieb() && !GPU_ANSEHEN.load(Relaxed) {
-            let last = luids.values().copied().fold(0.0, f32::max);
-            return vec![Gpu { name: "Grafik (NVIDIA-Werte pausieren im Akkubetrieb)".into(), last, ..Default::default() }];
-        }
-        if !self.versucht {
+        if self.karten.is_empty() && self.n % 30 == 0 { self.karten = karten(); }
+        self.n += 1;
+        // Im Akkubetrieb bleibt die NVIDIA-Schnittstelle zu, damit die Karte schlafen kann
+        let wach = netzbetrieb() || GPU_ANSEHEN.load(Relaxed);
+        if wach && !self.versucht {
             self.versucht = true;
             self.nv = Nvml::laden();
         }
-        let mut v = vec![];
-        let mut nv_max: f32 = 0.0;
-        if let Some(n) = &self.nv {
-            for (d, name) in &n.karten {
-                unsafe {
-                    let u = |f: unsafe extern "C" fn(Dev, *mut u32) -> u32| { let mut x = 0; (f(*d, &mut x) == 0).then_some(x) };
-                    let (mut t, mut k, mut l, mut m) = (0, 0, Paar::default(), Speicher::default());
-                    let g = Gpu {
-                        name: name.clone(),
-                        temp: ((n.temp)(*d, 0, &mut t) == 0).then_some(t as f32),
-                        takt: ((n.takt)(*d, 0, &mut k) == 0).then_some(k),
-                        last: if (n.last)(*d, &mut l) == 0 { l.0 as f32 } else { 0.0 },
-                        watt: u(n.watt).map(|w| w as f32 / 1000.0),
-                        luefter: u(n.fan),
-                        vram: ((n.mem)(*d, &mut m) == 0).then_some((m.2, m.0)),
-                    };
-                    nv_max = nv_max.max(g.last);
-                    v.push(g);
-                }
+        let mut nr = 0;
+        let mut v: Vec<Gpu> = self.karten.iter().map(|k| {
+            let mut g = Gpu { name: k.name.clone(), nvidia: k.nvidia, last: luids.get(&k.schluessel).copied().unwrap_or(0.0), temp: temp_windows(k.luid), ..Default::default() };
+            if k.nvidia {
+                g.schlaf = !wach;
+                if let Some(n) = self.nv.as_ref().filter(|_| wach) { n.ergaenzen(nr, &mut g); }
+                nr += 1;
             }
-        }
-        if v.is_empty() || luids.len() > v.len() {
-            let last = luids.values().copied().fold(0.0, f32::max);
-            v.push(Gpu { name: if v.is_empty() { "Grafik".into() } else { "Grafik gesamt (alle Karten)".into() }, last: last.max(nv_max), ..Default::default() });
+            g
+        }).collect();
+        if v.is_empty() {
+            let mut g = Gpu { name: "Grafik".into(), last: luids.values().copied().fold(0.0, f32::max), ..Default::default() };
+            if let Some(n) = self.nv.as_ref().filter(|n| wach && !n.karten.is_empty()) { g.name = n.karten[0].1.clone(); g.nvidia = true; n.ergaenzen(0, &mut g); }
+            v.push(g);
         }
         v
+    }
+}
+impl Nvml {
+    fn ergaenzen(&self, i: usize, g: &mut Gpu) {
+        let Some((d, _)) = self.karten.get(i) else { return };
+        unsafe {
+            let u = |f: unsafe extern "C" fn(Dev, *mut u32) -> u32| { let mut x = 0; (f(*d, &mut x) == 0).then_some(x) };
+            let (mut t, mut k, mut l, mut m) = (0, 0, Paar::default(), Speicher::default());
+            if (self.temp)(*d, 0, &mut t) == 0 { g.temp = Some(t as f32); }
+            if (self.takt)(*d, 0, &mut k) == 0 { g.takt = Some(k); }
+            if (self.last)(*d, &mut l) == 0 { g.last = g.last.max(l.0 as f32); }
+            g.watt = u(self.watt).map(|w| w as f32 / 1000.0);
+            g.luefter = u(self.fan);
+            if (self.mem)(*d, &mut m) == 0 { g.vram = Some((m.2, m.0)); }
+        }
     }
 }
 
@@ -525,12 +593,19 @@ mod tests {
         assert_eq!(cpu_aufteilen(&v), (9.0, vec![1.0, 100.0, 5.0]));
     }
     #[test]
+    fn energiezaehler() {
+        let v = |n: &str, w: f64| (n.to_string(), w);
+        assert_eq!(cpu_energie(&[v("RAPL_Package0_PKG", 15_500.0), v("RAPL_Package0_PP0", 9000.0), v("RAPL_Package0_DRAM", 900.0), v("_Total", 25_400.0)]), Some(15.5));
+        assert_eq!(cpu_energie(&[v("_Total", 5000.0)]), None);
+        assert_eq!(luid_text((0xabcd, 0)), "0x00000000_0x0000abcd");
+    }
+    #[test]
     fn gpu_instanzen() {
         let v = vec![("pid_5_luid_0x0_0xA_phys_0_eng_0_engtype_3D".to_string(), 30.0), ("pid_6_luid_0x0_0xA_phys_0_eng_0_engtype_3D".to_string(), 20.0),
             ("pid_5_luid_0x0_0xA_phys_0_eng_1_engtype_Copy".to_string(), 5.0), ("kaputt".to_string(), 1.0)];
         let (p, k) = gpu_aufteilen(&v);
         assert_eq!((p[&5], p[&6]), (30.0, 20.0));
-        assert_eq!(k["0x0_0xA"], 50.0);
+        assert_eq!(k["0x0_0xa"], 50.0);
     }
     #[test]
     fn echte_abfragen_stuerzen_nicht_ab() {
