@@ -52,6 +52,10 @@ fn kategorien() -> Vec<Kat> {
     v.push(Kat { titel: "Papierkorb", info: "Leert den Papierkorb aller Laufwerke endgültig", an: false, orte: vec![], papierkorb: true, groesse: 0, zahl: 0 });
     v
 }
+pub fn korb_leeren() -> Erg<()> {
+    use windows::Win32::UI::Shell::*;
+    unsafe { SHEmptyRecycleBinW(None, windows::core::PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) }.map_err(|e| format!("Der Papierkorb ließ sich nicht leeren oder war schon leer. ({})", e.message()))
+}
 /// Geht alle Dateien durch, ohne Verknüpfungen zu folgen.
 fn dateien(p: &Path, tage: f64, f: &Fortschritt, tu: &mut dyn FnMut(&Path, &std::fs::Metadata)) {
     let Ok(m) = p.symlink_metadata() else { return };
@@ -91,8 +95,7 @@ fn saeubern(v: Vec<Kat>, f: &Fortschritt) -> Erg<String> {
     for k in &v {
         f.sag(format!("{} wird aufgeräumt …", k.titel));
         if k.papierkorb {
-            use windows::Win32::UI::Shell::*;
-            if unsafe { SHEmptyRecycleBinW(None, windows::core::PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) }.is_ok() { g += k.groesse; n += k.zahl; }
+            if korb_leeren().is_ok() { g += k.groesse; n += k.zahl; }
             continue;
         }
         for (o, t) in &k.orte {
@@ -106,11 +109,97 @@ fn saeubern(v: Vec<Kat>, f: &Fortschritt) -> Erg<String> {
 }
 
 // ------------------------------------------------------------------ Große Ordner
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Knoten { pub name: String, pub pfad: PathBuf, pub groesse: u64, pub zahl: usize, pub kinder: Vec<Knoten> }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Datei { pub pfad: PathBuf, pub groesse: u64, pub zeit: SystemTime }
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Karte { pub baum: Knoten, pub gross: Vec<Datei>, pub gesperrt: usize }
+impl Knoten {
+    /// Größe eines Ordners im Baum; 0, wenn er nicht dabei ist
+    pub fn finde(&self, p: &Path) -> Option<&Knoten> {
+        let (Some(z), Some(ich)) = (norm(p), norm(&self.pfad).or_else(|| Some(self.pfad.to_string_lossy().trim_end_matches('\\').to_lowercase()))) else { return None };
+        if z == ich { return Some(self); }
+        if !z.starts_with(&format!(r"{ich}\")) { return None; }
+        self.kinder.iter().find_map(|k| k.finde(p))
+    }
+    fn weg_zu(&self, p: &Path) -> Vec<usize> {
+        for (i, k) in self.kinder.iter().enumerate() { if k.finde(p).is_some() { let mut v = vec![i]; v.extend(k.weg_zu(p)); return v; } }
+        vec![]
+    }
+}
+// ------------------------------------------------------------------ Kategorien eines Laufwerks
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum KatArt { Programme, Bilder, Videos, Windows, OneDrive, Downloads, Dokumente, Temp, Korb, Sonst }
+pub const KATART: [(KatArt, Sym, &str, Color32); 10] = [
+    (KatArt::Programme, Sym::Paket, "Programme und Spiele", Color32::from_rgb(76, 46, 166)), (KatArt::Bilder, Sym::Foto, "Bilder", Color32::from_rgb(144, 118, 230)), (KatArt::Videos, Sym::Video, "Videos", Color32::from_rgb(194, 178, 246)),
+    (KatArt::Windows, Sym::Fenster, "Windows", Color32::from_rgb(42, 108, 182)), (KatArt::OneDrive, Sym::Wolke, "OneDrive", Color32::from_rgb(126, 178, 232)), (KatArt::Downloads, Sym::Update, "Downloads", Color32::from_rgb(217, 142, 28)),
+    (KatArt::Dokumente, Sym::Dokument, "Dokumente", Color32::from_rgb(235, 184, 98)), (KatArt::Temp, Sym::Uhr, "Temporäre Dateien", Color32::from_rgb(46, 160, 97)), (KatArt::Korb, Sym::Muell, "Papierkorb", Color32::from_rgb(120, 196, 152)), (KatArt::Sonst, Sym::Punkte, "Sonstiges", Color32::from_rgb(150, 153, 170))];
+fn bekannt(id: &windows::core::GUID) -> PathBuf {
+    use windows::Win32::UI::Shell::*;
+    unsafe { SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok().and_then(|p| { let s = p.to_string().ok(); windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _)); s }) }.map(PathBuf::from).unwrap_or_default()
+}
+fn kat_orte() -> Vec<(KatArt, PathBuf)> {
+    use windows::Win32::UI::Shell::*;
+    let (l, u) = (env("LOCALAPPDATA"), env("USERPROFILE"));
+    // Reihenfolge zählt: Spezielles zuerst, damit OneDrive-Bilder nicht doppelt zählen
+    let mut v = vec![(KatArt::Temp, env("TEMP")), (KatArt::Temp, windir().join("Temp")), (KatArt::Temp, windir().join(r"SoftwareDistribution\Download")), (KatArt::Bilder, bekannt(&FOLDERID_Pictures)), (KatArt::Videos, bekannt(&FOLDERID_Videos)), (KatArt::Downloads, bekannt(&FOLDERID_Downloads)), (KatArt::Dokumente, bekannt(&FOLDERID_Documents)), (KatArt::OneDrive, env("OneDrive")), (KatArt::Windows, windir()), (KatArt::Windows, windir().with_file_name("Windows.old")),
+        (KatArt::Programme, env("ProgramFiles")), (KatArt::Programme, env("ProgramFiles(x86)")), (KatArt::Programme, env("ProgramData")), (KatArt::Programme, l), (KatArt::Programme, u.join("AppData"))];
+    for d in 'A'..='Z' { v.push((KatArt::Korb, format!(r"{d}:\$Recycle.Bin").into())); for s in ["SteamLibrary", "Steam", "Games", "Spiele", "Epic Games", "XboxGames", "Program Files", "Programme"] { v.push((KatArt::Programme, format!(r"{d}:\{s}").into())); } }
+    v.retain(|x| !x.1.as_os_str().is_empty());
+    v
+}
+/// Teilt den Ordnerbaum auf: Jeder Ordner zählt genau einmal, der tiefste passende gewinnt
+fn aufteilen(k: &Knoten, orte: &[(KatArt, String)], art: KatArt, z: &mut [u64; 10]) {
+    let n = k.pfad.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    let art = orte.iter().find(|o| o.1 == n).map(|o| o.0).unwrap_or(art);
+    let mut rest = k.groesse;
+    for x in &k.kinder { rest = rest.saturating_sub(x.groesse); aufteilen(x, orte, art, z); }
+    z[KATART.iter().position(|a| a.0 == art).unwrap()] += rest;
+}
+/// Aufteilung passend zu dem, was Windows als belegt meldet
+pub fn kategorien_von(k: &Karte, belegt: u64) -> [u64; 10] {
+    let orte: Vec<(KatArt, String)> = kat_orte().into_iter().map(|o| (o.0, o.1.to_string_lossy().trim_end_matches('\\').to_lowercase())).collect();
+    let mut z = [0u64; 10];
+    aufteilen(&k.baum, &orte, KatArt::Sonst, &mut z);
+    let i = |a: KatArt| KATART.iter().position(|x| x.0 == a).unwrap();
+    // Auslagerungsdatei und Ruhezustand liegen lose in C:\ und gehören zu Windows
+    if norm(&k.baum.pfad.join("x")).is_some_and(|p| p.starts_with(&windir().to_string_lossy().to_lowercase()[..2])) {
+        for f in ["pagefile.sys", "hiberfil.sys", "swapfile.sys"] { let g = k.gross.iter().find(|d| d.pfad.file_name().is_some_and(|n| n.eq_ignore_ascii_case(f))).map(|d| d.groesse).unwrap_or(0).min(z[i(KatArt::Sonst)]); z[i(KatArt::Sonst)] -= g; z[i(KatArt::Windows)] += g; }
+    }
+    let s: u64 = z.iter().sum();
+    if s > belegt {
+        // Windows verlinkt viele Dateien mehrfach, gezählt sind sie dadurch doppelt
+        let zu = s - belegt;
+        let w = &mut z[i(KatArt::Windows)];
+        *w = w.saturating_sub(zu);
+    } else { z[i(KatArt::Sonst)] += belegt - s; }
+    z
+}
+/// Flächen so aufteilen, dass sie möglichst quadratisch bleiben (Werte absteigend sortiert)
+pub fn flaechen(w: &[f64], r: Rect) -> Vec<Rect> {
+    let (mut aus, mut r, mut i) = (vec![], r, 0);
+    let ges: f64 = w.iter().sum();
+    let mut je = (r.width() * r.height()) as f64 / ges.max(1e-9);
+    while i < w.len() {
+        let kurz = r.width().min(r.height()) as f64;
+        let schlecht = |v: &[f64]| { let s: f64 = v.iter().sum::<f64>() * je; let (a, b) = (v.iter().cloned().fold(0.0, f64::max) * je, v.iter().cloned().fold(f64::MAX, f64::min) * je); (kurz * kurz * a / (s * s)).max(s * s / (kurz * kurz * b.max(1e-9))) };
+        let mut n = 1;
+        while i + n < w.len() && schlecht(&w[i..i + n + 1]) <= schlecht(&w[i..i + n]) { n += 1; }
+        let s: f64 = w[i..i + n].iter().sum::<f64>() * je;
+        let d = (s / kurz.max(1e-9)) as f32;
+        let mut ab = 0.0f32;
+        for x in &w[i..i + n] {
+            let l = (x * je) as f32 / d.max(1e-6);
+            aus.push(if r.width() >= r.height() { Rect::from_min_size(r.min + vec2(0.0, ab), vec2(d, l)) } else { Rect::from_min_size(r.min + vec2(ab, 0.0), vec2(l, d)) });
+            ab += l;
+        }
+        if r.width() >= r.height() { r.min.x += d; } else { r.min.y += d; }
+        i += n;
+        je = if i < w.len() { (r.width().max(0.0) * r.height().max(0.0)) as f64 / w[i..].iter().sum::<f64>().max(1e-9) } else { je };
+    }
+    aus
+}
 fn vermessen(p: &Path, f: &Fortschritt, gross: &mut Vec<Datei>, gesperrt: &mut usize, n: &mut usize) -> Knoten {
     let mut k = Knoten { name: p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into(), pfad: p.into(), ..Default::default() };
     let Ok(d) = std::fs::read_dir(p) else { *gesperrt += 1; return k };
@@ -343,11 +432,18 @@ fn registry_suchen(f: &Fortschritt) -> Erg<Vec<Fund>> {
 // ------------------------------------------------------------------ Seiten
 #[derive(Default)]
 pub struct SeiteAufraeumen {
-    tab: usize,
+    /// 0 Übersicht, 1 Aufräumen, 2 große Dateien, 3 Downloads
+    pub ansicht: usize,
+    pub liste: bool,
+    unter: Option<PathBuf>,
+    zeichnen: HashMap<String, (u64, [u64; 10])>,
+    pub karten: HashMap<String, Karte>,
+    karten_da: bool,
+    versucht: HashSet<String>,
     pub kat: Laden<Vec<Kat>>,
     lauf: Option<Job<String>>,
-    lw: String,
-    pub karte: Laden<Karte>,
+    pub lw: String,
+    pub karte: Laden<(String, Karte)>,
     pub weg: Vec<usize>,
     pub down: Laden<Vec<Datei>>,
     wahl: HashSet<String>,
@@ -385,110 +481,236 @@ impl SeiteAufraeumen {
             self.lauf = Some(Job::start(move |_| { let n = v.len(); papierkorb(&v).map(|_| format!("{n} Einträge im Papierkorb. Platz wird frei, sobald er geleert ist.")) }));
         }
     }
+    fn zurueck(&mut self, ui: &mut Ui, t: &str) {
+        ui.horizontal(|ui| { if ui.button("‹ Speicherverwaltung").clicked() { self.ansicht = 0; self.wahl.clear(); } ui.label(fett(t, 17.0)); });
+        ui.add_space(4.0);
+    }
+    fn messen_lw(&mut self) { let l = self.lw.clone(); self.versucht.insert(l.clone()); self.karte.start(move |f| karte_laden(PathBuf::from(&l), f).map(|k| (l, k))); }
     pub fn speicher(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        kopf(ui, "Speicher", "Platz schaffen und sehen, was ihn belegt.");
+        let ablage = daten().join("Zwischenstand").join("speicher.json");
+        if !self.karten_da { self.karten_da = true; if self.karten.is_empty() { if let Some(m) = std::fs::read(&ablage).ok().and_then(|b| serde_json::from_slice(&b).ok()) { self.karten = m; } } }
         if self.fertig(g) {
             self.kat.start(messen);
             self.down.start(downloads_laden);
-            if let Some(k) = &mut self.karte.da { k.gross.retain(|d| d.pfad.exists()); }
+            for k in self.karten.values_mut() { k.gross.retain(|d| d.pfad.exists()); }
         }
-        if reiter(ui, &mut self.tab, &[(0, "Aufräumen"), (1, "Große Ordner"), (2, "Große Dateien"), (3, "Downloads")]) { self.wahl.clear(); }
-        match self.tab {
-            0 => {
-                self.kat.pruef();
-                if self.kat.nie() { self.kat.start(messen); }
-                let mut v = self.kat.da.take().unwrap_or_default();
-                let s: u64 = v.iter().filter(|k| k.an).map(|k| k.groesse).sum();
-                ui.horizontal(|ui| {
-                    if let Some(j) = &self.kat.job { warten(ui, &j.p); } else if let Some(j) = &self.lauf { warten(ui, &j.p); } else if ui.button("Neu messen").clicked() { self.kat.start(messen); }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if haupt_an(ui, s > 0 && self.lauf.is_none() && !self.kat.laeuft(), &format!("{} aufräumen", gr(s))).clicked() {
-                            let k: Vec<Kat> = v.iter().filter(|k| k.an && k.groesse > 0).cloned().collect();
-                            if k.iter().any(|k| k.papierkorb) && !self.korb_ok { self.korb_ok = true; g.sag("Der Papierkorb wird dabei endgültig geleert. Zum Bestätigen noch einmal auf „aufräumen“ klicken.", false); }
-                            else { self.korb_ok = false; self.lauf = Some(Job::start(move |f| saeubern(k, f))); }
-                        }
-                    });
-                });
-                if let Some(f) = &self.kat.fehler { hinweis(ui, MITTEL, f); }
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    karte(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        for (i, k) in v.iter_mut().enumerate() {
-                            if i > 0 { ui.separator(); }
-                            ui.horizontal(|ui| {
-                                ui.checkbox(&mut k.an, "");
-                                ui.vertical(|ui| { ui.set_width((ui.available_width() - 190.0).max(200.0)); ui.spacing_mut().item_spacing.y = 1.0; ui.label(fett(k.titel, 14.5)); leise(ui, k.info); });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.vertical(|ui| { ui.with_layout(Layout::top_down(Align::RIGHT), |ui| { ui.label(fett(gr(k.groesse), 15.0)); let c = schwach(ui); ui.label(RichText::new(format!("{} Dateien", k.zahl)).size(12.0).color(c)); }); }); });
-                            });
-                        }
-                    });
-                    leise(ui, "Diese Dateien werden endgültig gelöscht, nicht in den Papierkorb gelegt. Es sind nur Zwischenspeicher, keine eigenen Dateien.");
-                    if windir().with_file_name("Windows.old").exists() {
-                        hinweis(ui, BLAU, "Es gibt noch eine alte Windows-Version (Windows.old). Die entfernt am besten Windows selbst, unter Speicher > Temporäre Dateien.");
-                        if ui.button("Windows-Speichereinstellungen öffnen").clicked() { oeffnen("ms-settings:storagesense"); }
-                    }
-                });
-                if !self.kat.laeuft() || !v.is_empty() { self.kat.da = Some(v); }
+        self.kat.pruef();
+        if self.kat.nie() { self.kat.start(messen); }
+        if self.karte.pruef() {
+            if let Some((l, k)) = self.karte.da.take() {
+                if l == self.lw { self.weg.clear(); }
+                self.karten.insert(l, k);
+                self.zeichnen.clear();
+                let m = self.karten.clone();
+                std::thread::spawn(move || { let _ = std::fs::create_dir_all(ablage.parent().unwrap()); if let Ok(b) = serde_json::to_vec(&m) { let _ = std::fs::write(ablage, b); } });
             }
-            1 | 2 => {
-                if self.karte.pruef() { self.weg.clear(); }
-                let vol = sperre(&g.live.d).volumen.clone();
-                if self.lw.is_empty() { self.lw = vol.first().map(|v| v.pfad.clone()).unwrap_or(r"C:\".into()); }
-                ui.horizontal(|ui| {
-                    ComboBox::from_id_salt("lw").selected_text(self.lw.trim_end_matches('\\')).width(120.0).show_ui(ui, |ui| for v in &vol { ui.selectable_value(&mut self.lw, v.pfad.clone(), format!("{} {}", v.pfad.trim_end_matches('\\'), v.name)); });
-                    if haupt_an(ui, !self.karte.laeuft(), "Durchsuchen").clicked() { let p = PathBuf::from(&self.lw); self.wahl.clear(); self.karte.start(move |f| karte_laden(p, f)); }
-                    if ui.add_enabled(!self.karte.laeuft(), Button::new("Ordner wählen …")).clicked() { if let Some(p) = rfd::FileDialog::new().pick_folder() { self.wahl.clear(); self.karte.start(move |f| karte_laden(p, f)); } }
-                    if self.tab == 2 { ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.korb_knopf(ui)); }
-                });
-                if let Some(j) = &self.karte.job { warten(ui, &j.p); }
-                if let Some(f) = &self.karte.fehler { hinweis(ui, MITTEL, f); }
-                let Some(k) = &self.karte.da else { if !self.karte.laeuft() { leise(ui, "Laufwerk wählen und durchsuchen. Bei einer vollen Systemplatte dauert das etwa eine Minute."); } return };
-                if self.tab == 2 { return dateitabelle(ui, "gross", &k.gross, &mut self.wahl); }
-                let mut n = &k.baum;
-                let mut kette = vec![n];
-                for i in &self.weg { if let Some(x) = n.kinder.get(*i) { n = x; kette.push(n); } }
-                ui.horizontal_wrapped(|ui| {
-                    for (i, x) in kette.iter().enumerate() {
-                        if i > 0 { leise(ui, "›"); }
-                        if ui.add(Button::new(x.name.trim_end_matches('\\')).frame(false)).clicked() { self.weg.truncate(i); }
+        }
+        match self.ansicht { 1 => return self.aufraeumen(ui, g), 2 => return self.grosse(ui), 3 => return self.downloads(ui), _ => {} }
+        let vol = sperre(&g.live.d).volumen.clone();
+        if !vol.iter().any(|v| v.pfad == self.lw) { self.lw = vol.first().map(|v| v.pfad.clone()).unwrap_or(r"C:\".into()); }
+        if !cfg!(feature = "demo") && !self.karte.laeuft() && !self.versucht.contains(&self.lw) { self.messen_lw(); }
+        let frei: u64 = self.kat.da.iter().flatten().filter(|k| k.an).map(|k| k.groesse).sum();
+        kopf_mit(ui, "Speicherverwaltung", "Was Platz braucht und was weg kann.", |ui| {
+            if haupt_an(ui, frei > 0 && self.lauf.is_none(), &if self.kat.laeuft() && frei == 0 { "wird gemessen …".into() } else { format!("{} sicher freigeben", gr(frei)) }).on_hover_text("Zeigt dir vorher genau, was gelöscht wird").clicked() { self.ansicht = 1; }
+        });
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| { self.laufwerke(ui, &vol); self.kacheln(ui, g, &vol); self.ordnerkarte(ui); });
+    }
+    fn laufwerke(&mut self, ui: &mut Ui, vol: &[crate::live::Volumen]) {
+        let je = vol.len().clamp(1, 3);
+        let mut neu = None;
+        for z in vol.chunks(je) {
+            // das gewählte Laufwerk bekommt mehr Platz, weil dort die Kategorien stehen
+            let ganz = ui.available_width() - ui.spacing().item_spacing.x * (z.len() as f32 - 1.0);
+            let gew = z.iter().any(|v| v.pfad == self.lw) && z.len() > 1;
+            ui.horizontal(|ui| for v in z {
+                let an = v.pfad == self.lw;
+                let b = if !gew { ganz / z.len() as f32 } else if an { ganz * 0.6 } else { ganz * 0.4 / (z.len() as f32 - 1.0) };
+                let belegt = v.ges.saturating_sub(v.frei);
+                let voll = belegt as f32 / v.ges.max(1) as f32;
+                let knapp = if voll > 0.95 { Some(SCHLECHT) } else if voll > 0.88 { Some(MITTEL) } else { None };
+                let teile = self.karten.get(&v.pfad).map(|k| match self.zeichnen.get(&v.pfad) { Some((b, z)) if b.abs_diff(belegt) < 100_000_000 => *z, _ => { let z = kategorien_von(k, belegt); self.zeichnen.insert(v.pfad.clone(), (belegt, z)); z } });
+                let a = wahlkarte(ui, an, knapp, vec2(b.floor(), 118.0), |ui| {
+                    ui.horizontal(|ui| { let n = format!("{} ({})", if v.name.is_empty() { "Laufwerk" } else { &v.name }, v.pfad.trim_end_matches('\\')); let bb = ui.available_width() * 0.5; ui.allocate_ui_with_layout(vec2(bb, 20.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(bb); ui.add(Label::new(fett(n, 15.0)).truncate()); });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.add(Label::new(format!("{} von {} belegt", gr(belegt), gr(v.ges))).truncate()); }); });
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+                    ui.painter().rect_filled(r, 5.0, ui.visuals().widgets.inactive.weak_bg_fill);
+                    let mut x = r.left();
+                    match &teile {
+                        Some(t) => for (i, g) in t.iter().enumerate() { let w = r.width() * *g as f32 / v.ges.max(1) as f32; if w >= 1.5 { ui.painter().rect_filled(Rect::from_min_size(pos2(x, r.top()), vec2(w - 1.0, r.height())), 2.0, KATART[i].3); x += w; } },
+                        None => { let c = knapp.unwrap_or(akzent(ui)); ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * voll, r.height())), 5.0, c); }
                     }
+                    if let Some(c) = knapp { ui.label(RichText::new(format!("Wird knapp: nur noch {} frei", gr(v.frei))).size(12.5).color(c)); }
+                    else if let Some(t) = teile.filter(|_| an) {
+                        ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(5.0, 1.0); let mut m: Vec<usize> = (0..10).filter(|i| t[*i] as f64 > v.ges as f64 * 0.012).collect(); m.sort_by_key(|i| std::cmp::Reverse(t[*i])); for i in m.into_iter().take(6) { let (r, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover()); ui.painter().rect_filled(Rect::from_center_size(r.center(), Vec2::splat(8.0)), 2.0, KATART[i].3); let c = schwach(ui); ui.label(RichText::new(KATART[i].2).size(12.0).color(c)); ui.add_space(5.0); } let c = schwach(ui); ui.label(RichText::new(format!("{} frei", gr(v.frei))).size(12.0).color(c)); });
+                    } else { let c = schwach(ui); ui.label(RichText::new(format!("{} frei", gr(v.frei))).size(12.5).color(c)); }
+                });
+                if a.clicked() && !an { neu = Some(v.pfad.clone()); }
+            });
+        }
+        if let Some(l) = neu { self.lw = l; self.weg.clear(); }
+        if let Some(j) = &self.karte.job { ui.horizontal(|ui| { ui.spinner(); leise(ui, format!("{} wird vermessen. {}", self.lw.trim_end_matches('\\'), sperre(&j.p.text))); }); ui.ctx().request_repaint_after(std::time::Duration::from_millis(300)); }
+        if let Some(f) = &self.karte.fehler { fehler(ui, f); }
+    }
+    fn kacheln(&mut self, ui: &mut Ui, g: &mut Gemeinsam, _vol: &[crate::live::Volumen]) {
+        let t = self.zeichnen.get(&self.lw).map(|z| z.1);
+        let max = t.map(|t| t.iter().copied().max().unwrap_or(1)).unwrap_or(1).max(1);
+        let b = spaltenbreite(ui, 5);
+        for z in KATART.chunks(5) {
+            ui.horizontal(|ui| for (art, s, n, c) in z {
+                let i = KATART.iter().position(|x| x.0 == *art).unwrap();
+                let weg = matches!(art, KatArt::Temp | KatArt::Korb);
+                let a = wahlkarte(ui, false, None, vec2(b, 112.0), |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let k = if ui.visuals().dark_mode { c.lerp_to_gamma(Color32::WHITE, 0.25) } else { c.lerp_to_gamma(Color32::BLACK, 0.12) };
+                    sym_ui(ui, *s, 20.0, k);
+                    ui.add(Label::new(RichText::new(*n).size(13.0)).truncate());
+                    match t { Some(t) => { ui.label(fett(gr(t[i]), 17.0)); if weg && t[i] > 0 { ui.label(RichText::new("kann weg").size(12.0).color(GUT)); } else { balken(ui, t[i] as f32 / max as f32, ui.available_width(), 5.0, *c); } } None => { ui.label(fett("…", 17.0)); leise(ui, if self.karte.laeuft() { "wird gemessen" } else { "" }); } }
+                });
+                if !a.clicked() { continue; }
+                match art {
+                    KatArt::Programme => { g.gehe = Some(crate::Seite::Programme); g.nach_groesse = true; }
+                    KatArt::Temp => self.ansicht = 1,
+                    KatArt::Downloads => self.ansicht = 3,
+                    KatArt::Korb => oeffnen("shell:RecycleBinFolder"),
+                    KatArt::Windows => self.springe(&windir()),
+                    KatArt::Sonst => { self.weg.clear(); self.liste = true; }
+                    _ => { self.unter = kat_orte().into_iter().find(|o| o.0 == *art).map(|o| o.1); self.ansicht = 2; }
+                }
+            });
+        }
+    }
+    fn springe(&mut self, p: &Path) { if let Some(k) = self.karten.get(&self.lw) { self.weg = k.baum.weg_zu(p); } }
+    fn ordnerkarte(&mut self, ui: &mut Ui) {
+        let Some(k) = self.karten.get(&self.lw) else { return };
+        let mut n = &k.baum;
+        let mut kette = vec![n];
+        for i in &self.weg { if let Some(x) = n.kinder.get(*i) { n = x; kette.push(n); } }
+        let (mut kuerzen, mut tiefer, mut neu) = (None, None, false);
+        karte(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(fett("Große Ordner auf", 16.0));
+                for (i, x) in kette.iter().enumerate() { if i > 0 { leise(ui, "›"); } if ui.add(Button::new(fett(x.name.trim_end_matches('\\'), 14.0)).frame(false)).clicked() { kuerzen = Some(i); } }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    for (w, t) in [(true, "Liste"), (false, "Flächen")] { if ui.add(Button::selectable(self.liste == w, t)).clicked() { self.liste = w; } }
                     if ui.button("Im Explorer öffnen").clicked() { oeffnen(&n.pfad); }
+                    if ui.add_enabled(!self.karte.laeuft(), Button::new("Neu messen")).clicked() { neu = true; }
                 });
-                leise(ui, format!("{} in {} Dateien{}", gr(n.groesse), n.zahl, if k.gesperrt > 0 { format!(" · {} Ordner sind auch für Administratoren gesperrt", k.gesperrt) } else { String::new() }));
+            });
+            leise(ui, format!("{} in {} Dateien{}", gr(n.groesse), n.zahl, if k.gesperrt > 0 { format!(" · {} Ordner sind auch für Administratoren gesperrt", k.gesperrt) } else { String::new() }));
+            let kinder: u64 = n.kinder.iter().map(|x| x.groesse).sum();
+            if self.liste {
                 let ak = akzent(ui);
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    let rest = n.groesse.saturating_sub(n.kinder.iter().map(|x| x.groesse).sum());
-                    for (i, x) in n.kinder.iter().enumerate() {
-                        let (r, a) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                        let t = x.groesse as f32 / n.groesse.max(1) as f32;
-                        let bg = if a.hovered() { ui.visuals().widgets.hovered.bg_fill } else { kartenfarbe(ui) };
-                        ui.painter().rect_filled(r, 6.0, bg);
-                        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * t, r.height())), 6.0, ak.gamma_multiply(0.25));
-                        let c = ui.visuals().override_text_color.unwrap();
-                        ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &x.name, FontId::proportional(14.0), c);
-                        ui.painter().text(r.right_center() - vec2(70.0, 0.0), Align2::RIGHT_CENTER, gr(x.groesse), FontId::new(14.0, FontFamily::Name("fett".into())), c);
-                        ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, format!("{:.0} %", t * 100.0), FontId::proportional(13.0), schwach(ui));
-                        a.context_menu(|ui| if ui.button("Im Explorer öffnen").clicked() { oeffnen(&x.pfad); ui.close(); });
-                        if a.on_hover_cursor(CursorIcon::PointingHand).clicked() { self.weg.push(i); }
-                    }
-                    if rest > 0 { leise(ui, format!("Einzelne Dateien und kleine Ordner: {}", gr(rest))); }
-                });
+                for (i, x) in n.kinder.iter().enumerate().take(200) {
+                    let (r, a) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    let t = x.groesse as f32 / n.groesse.max(1) as f32;
+                    ui.painter().rect_filled(r, 6.0, if a.hovered() { ui.visuals().widgets.hovered.bg_fill } else { ui.visuals().widgets.inactive.weak_bg_fill });
+                    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * t, r.height())), 6.0, ak.gamma_multiply(0.3));
+                    let c = ui.visuals().override_text_color.unwrap();
+                    ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &x.name, FontId::proportional(14.0), c);
+                    ui.painter().text(r.right_center() - vec2(70.0, 0.0), Align2::RIGHT_CENTER, gr(x.groesse), FontId::new(14.0, FontFamily::Name("fett".into())), c);
+                    ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, format!("{:.0} %", t * 100.0), FontId::proportional(13.0), schwach(ui));
+                    a.context_menu(|ui| if ui.button("Im Explorer öffnen").clicked() { oeffnen(&x.pfad); ui.close(); });
+                    if a.on_hover_cursor(CursorIcon::PointingHand).clicked() { tiefer = Some(i); }
+                }
+                let rest = n.groesse.saturating_sub(kinder);
+                if rest > 0 { leise(ui, format!("Einzelne Dateien und kleine Ordner: {}", gr(rest))); }
+                return;
             }
-            _ => {
-                self.down.pruef();
-                if self.down.nie() { self.down.start(downloads_laden); }
-                let v = self.down.da.clone().unwrap_or_default();
-                ui.horizontal(|ui| {
-                    if ui.button("Neu laden").clicked() { self.wahl.clear(); self.down.start(downloads_laden); }
-                    if self.down.laeuft() { ui.spinner(); }
-                    leise(ui, format!("{} Einträge, {}", v.len(), gr(v.iter().map(|d| d.groesse).sum())));
-                    if ui.button("Älter als 3 Monate auswählen").clicked() { self.wahl = v.iter().filter(|d| d.zeit.elapsed().map(|e| e.as_secs() > 90 * 86400).unwrap_or(false)).map(|d| d.pfad.to_string_lossy().into()).collect(); }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.korb_knopf(ui));
-                });
-                if let Some(f) = &self.down.fehler { hinweis(ui, SCHLECHT, f); }
-                dateitabelle(ui, "down", &v, &mut self.wahl);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), (ui.ctx().content_rect().bottom() - ui.cursor().top() - 44.0).clamp(230.0, 520.0)), Sense::hover());
+            // Kleines zusammenfassen, sonst werden die Flächen unlesbar
+            let klein = n.groesse as f64 * 0.006;
+            let gross: Vec<(usize, &Knoten)> = n.kinder.iter().enumerate().filter(|x| x.1.groesse as f64 >= klein).take(28).collect();
+            let rest = n.groesse.saturating_sub(gross.iter().map(|x| x.1.groesse).sum());
+            let mut w: Vec<(Option<usize>, String, u64)> = gross.iter().map(|x| (Some(x.0), x.1.name.clone(), x.1.groesse)).collect();
+            if rest as f64 > klein { w.push((None, "Einzelne Dateien und Kleines".into(), rest)); }
+            w.sort_by_key(|x| std::cmp::Reverse(x.2));
+            for ((i, name, g), f) in w.iter().zip(flaechen(&w.iter().map(|x| x.2 as f64).collect::<Vec<_>>(), r)) {
+                let f = f.shrink(1.5);
+                if f.width() < 3.0 || f.height() < 3.0 { continue; }
+                let a = ui.interact(f, ui.scope_id().with((name, g)), if i.is_some() { Sense::click() } else { Sense::hover() });
+                let c = match i { Some(i) => KATART[i % 9].3, None => KATART[9].3 };
+                let c = if a.hovered() && i.is_some() { c.lerp_to_gamma(Color32::WHITE, 0.15) } else { c };
+                ui.painter().rect_filled(f, 6.0, c);
+                let hell = c.r() as u32 * 3 + c.g() as u32 * 6 + c.b() as u32 > 1500;
+                let tc = if hell { Color32::from_rgb(28, 24, 48) } else { Color32::WHITE };
+                if f.width() > 62.0 && f.height() > 22.0 {
+                    let p = ui.painter_at(f.shrink(3.0));
+                    let y = if f.height() > 44.0 { f.center().y - 9.0 } else { f.center().y };
+                    p.text(pos2(f.left() + 11.0, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), tc);
+                    if f.height() > 44.0 { p.text(pos2(f.left() + 11.0, y + 18.0), Align2::LEFT_CENTER, gr(*g), FontId::new(13.0, FontFamily::Name("fett".into())), tc); }
+                }
+                if let Some(i) = i {
+                    a.context_menu(|ui| if ui.button("Im Explorer öffnen").clicked() { oeffnen(&n.kinder[*i].pfad); ui.close(); });
+                    if a.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{name}\n{}", gr(*g))).clicked() { tiefer = Some(*i); }
+                } else { a.on_hover_text(format!("{name}\n{}", gr(*g))); }
             }
-        }
+        });
+        if let Some(i) = kuerzen { self.weg.truncate(i); }
+        if let Some(i) = tiefer { self.weg.push(i); }
+        if neu { self.messen_lw(); }
+    }
+    fn grosse(&mut self, ui: &mut Ui) {
+        self.zurueck(ui, &match &self.unter { Some(p) => format!("Größte Dateien in {}", p.file_name().unwrap_or_default().to_string_lossy()), None => "Größte Dateien".into() });
+        let v: Vec<Datei> = self.karten.get(&self.lw).map(|k| k.gross.iter().filter(|d| self.unter.as_ref().is_none_or(|u| d.pfad.starts_with(u))).cloned().collect()).unwrap_or_default();
+        ui.horizontal(|ui| {
+            leise(ui, format!("{} Dateien über 50 MB", v.len()));
+            if let Some(u) = &self.unter { if ui.button("Ordner öffnen").clicked() { oeffnen(u); } if ui.button("Ganzes Laufwerk zeigen").clicked() { self.unter = None; } }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.korb_knopf(ui));
+        });
+        dateitabelle(ui, "gross", &v, &mut self.wahl);
+    }
+    fn downloads(&mut self, ui: &mut Ui) {
+        self.zurueck(ui, "Downloads");
+        self.down.pruef();
+        if self.down.nie() { self.down.start(downloads_laden); }
+        let v = self.down.da.clone().unwrap_or_default();
+        ui.horizontal(|ui| {
+            if ui.button("Neu laden").clicked() { self.wahl.clear(); self.down.start(downloads_laden); }
+            if self.down.laeuft() { ui.spinner(); }
+            leise(ui, format!("{} Einträge, {}", v.len(), gr(v.iter().map(|d| d.groesse).sum())));
+            if ui.button("Älter als 3 Monate auswählen").clicked() { self.wahl = v.iter().filter(|d| d.zeit.elapsed().map(|e| e.as_secs() > 90 * 86400).unwrap_or(false)).map(|d| d.pfad.to_string_lossy().into()).collect(); }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.korb_knopf(ui));
+        });
+        if let Some(f) = &self.down.fehler { fehler(ui, f); }
+        dateitabelle(ui, "down", &v, &mut self.wahl);
+    }
+    fn aufraeumen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
+        self.zurueck(ui, "Sicher freigeben");
+        self.kat.pruef();
+        if self.kat.nie() { self.kat.start(messen); }
+        let mut v = self.kat.da.take().unwrap_or_default();
+        let s: u64 = v.iter().filter(|k| k.an).map(|k| k.groesse).sum();
+        ui.horizontal(|ui| {
+            if let Some(j) = &self.kat.job { warten(ui, &j.p); } else if let Some(j) = &self.lauf { warten(ui, &j.p); } else if ui.button("Neu messen").clicked() { self.kat.start(messen); }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if haupt_an(ui, s > 0 && self.lauf.is_none() && !self.kat.laeuft(), &format!("{} aufräumen", gr(s))).clicked() {
+                    let k: Vec<Kat> = v.iter().filter(|k| k.an && k.groesse > 0).cloned().collect();
+                    if k.iter().any(|k| k.papierkorb) && !self.korb_ok { self.korb_ok = true; g.sag("Der Papierkorb wird dabei endgültig geleert. Zum Bestätigen noch einmal auf „aufräumen“ klicken.", false); }
+                    else { self.korb_ok = false; self.lauf = Some(Job::start(move |f| saeubern(k, f))); }
+                }
+            });
+        });
+        if let Some(f) = &self.kat.fehler { fehler(ui, f); }
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            karte(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (i, k) in v.iter_mut().enumerate() {
+                    if i > 0 { ui.separator(); }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut k.an, "");
+                        ui.vertical(|ui| { ui.set_width((ui.available_width() - 190.0).max(200.0)); ui.spacing_mut().item_spacing.y = 1.0; ui.label(fett(k.titel, 14.5)); leise(ui, k.info); });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.vertical(|ui| { ui.with_layout(Layout::top_down(Align::RIGHT), |ui| { ui.label(fett(gr(k.groesse), 15.0)); let c = schwach(ui); ui.label(RichText::new(format!("{} Dateien", k.zahl)).size(12.0).color(c)); }); }); });
+                    });
+                }
+            });
+            leise(ui, "Diese Dateien werden endgültig gelöscht, nicht in den Papierkorb gelegt. Es sind nur Zwischenspeicher, keine eigenen Dateien.");
+            if windir().with_file_name("Windows.old").exists() {
+                hinweis(ui, BLAU, "Es gibt noch eine alte Windows-Version (Windows.old). Die entfernt am besten Windows selbst, unter Speicher > Temporäre Dateien.");
+                if ui.button("Windows-Speichereinstellungen öffnen").clicked() { oeffnen("ms-settings:storagesense"); }
+            }
+        });
+        if !self.kat.laeuft() || !v.is_empty() { self.kat.da = Some(v); }
     }
     pub fn doppelte(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         kopf(ui, "Doppelte Dateien", "Vergleicht den Inhalt, nicht nur den Namen. Durchsucht werden nur die Ordner, die du hinzufügst.");
@@ -504,7 +726,7 @@ impl SeiteAufraeumen {
         for (i, p) in self.ordner.iter().enumerate() { ui.horizontal(|ui| { sym_ui(ui, Sym::Platte, 16.0, schwach(ui)); ui.label(p.display().to_string()); if ui.small_button("Entfernen").clicked() { raus = Some(i); } }); }
         if let Some(i) = raus { self.ordner.remove(i); }
         if let Some(j) = &self.dop.job { warten(ui, &j.p); }
-        if let Some(f) = &self.dop.fehler { hinweis(ui, MITTEL, f); }
+        if let Some(f) = &self.dop.fehler { fehler(ui, f); }
         let Some((v, cloud)) = &mut self.dop.da else { return };
         if *cloud > 0 { hinweis(ui, BLAU, &format!("{cloud} Dateien liegen nur in der Cloud (OneDrive) und wurden ausgelassen, damit nichts heruntergeladen wird.")); }
         if v.is_empty() { return hinweis(ui, GUT, "Keine doppelten Dateien gefunden."); }
@@ -570,7 +792,7 @@ impl SeiteAufraeumen {
         });
         if let Some(j) = self.reg.job.as_ref() { warten(ui, &j.p); }
         if let Some(j) = &self.lauf { warten(ui, &j.p); }
-        if let Some(f) = &self.reg.fehler { hinweis(ui, SCHLECHT, f); }
+        if let Some(f) = &self.reg.fehler { fehler(ui, f); }
         if let Some(v) = &mut v {
             if v.is_empty() { hinweis(ui, GUT, "Nichts gefunden. Die Registry ist sauber."); }
             else { leise(ui, "COM-Einträge sind nicht angehakt: Hier täuscht sich jeder Reiniger gelegentlich. Nur entfernen, wenn du das Programm kennst."); }
@@ -601,6 +823,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+    #[test]
+    fn flaechen_und_kategorien() {
+        let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(600.0, 300.0));
+        let w = [500.0, 300.0, 200.0, 100.0, 50.0, 5.0, 1.0];
+        let f = flaechen(&w, r);
+        assert_eq!(f.len(), 7);
+        let je = 600.0 * 300.0 / w.iter().sum::<f64>();
+        for (x, f) in w.iter().zip(&f) { assert!((f.width() as f64 * f.height() as f64 - x * je).abs() < x * je * 0.02 + 1.0, "{f:?}"); assert!(r.expand(0.5).contains_rect(*f)); }
+        for i in 0..7 { for j in 0..i { assert!(!f[i].shrink(0.6).intersects(f[j].shrink(0.6)), "{i} {j}"); } }
+        let k = |p: &str, g: u64, v: Vec<Knoten>| Knoten { name: p.into(), pfad: p.into(), groesse: g, zahl: 1, kinder: v };
+        let win = windir().display().to_string();
+        let up = env("USERPROFILE").display().to_string();
+        let b = k(r"C:\", 1000, vec![k(&win, 400, vec![k(&format!(r"{win}\Temp"), 50, vec![])]), k(r"C:\users", 300, vec![k(&up, 300, vec![k(&format!(r"{up}\AppData"), 200, vec![])])]), k(r"C:\Zeug", 100, vec![])]);
+        let z = kategorien_von(&Karte { baum: b.clone(), gross: vec![], gesperrt: 0 }, 1200);
+        let f = |a: KatArt| z[KATART.iter().position(|x| x.0 == a).unwrap()];
+        assert_eq!((f(KatArt::Windows), f(KatArt::Temp), f(KatArt::Programme), z.iter().sum::<u64>()), (350, 50, 200, 1200), "{z:?}");
+        assert_eq!(kategorien_von(&Karte { baum: b.clone(), gross: vec![], gesperrt: 0 }, 900).iter().sum::<u64>(), 900);
+        assert_eq!(b.weg_zu(Path::new(&format!(r"{win}\Temp"))), [0, 0]);
     }
     #[test]
     fn nur_zwischenspeicher() {

@@ -91,7 +91,10 @@ pub fn fett(t: impl Into<String>, g: f32) -> RichText {
 
 // ------------------------------------------------------------------ Symbole (selbst gezeichnet, 24er-Raster)
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sym { Haus, Prozesse, Sensor, Chip, Paket, Update, Start, Platte, Doppelt, Registry, Schluessel, Schild, Blitz, Netz, Test, Zahnrad, Akku }
+pub enum Sym { Haus, Prozesse, Sensor, Chip, Paket, Update, Start, Platte, Doppelt, Registry, Schluessel, Schild, Blitz, Netz, Test, Zahnrad, Akku, Kuchen, Info, Blatt, Waage, Foto, Video, Fenster, Wolke, Dokument, Uhr, Muell, Punkte, Ziel, Ordner, Kreuz, Haken, Drehen, Warnung, Ton, Funk, Usb, Bluetooth, Tastatur, Stift, Spalten, Raster, Schloss }
+fn bogen(x: f32, y: f32, r: f32, von: f32, bis: f32) -> Vec<(f32, f32)> {
+    (0..=24).map(|i| { let w = (von + (bis - von) * i as f32 / 24.0).to_radians(); (x + r * w.cos(), y + r * w.sin()) }).collect()
+}
 pub fn symbol(p: &Painter, r: Rect, s: Sym, c: Color32) {
     let st = Stroke::new(1.6 * r.width() / 20.0, c);
     let q = |x: f32, y: f32| pos2(r.left() + x / 24.0 * r.width(), r.top() + y / 24.0 * r.height());
@@ -121,6 +124,33 @@ pub fn symbol(p: &Painter, r: Rect, s: Sym, c: Color32) {
         Sym::Akku => { b(2.5, 7., 16., 10.); l(&[(21.5, 10.), (21.5, 14.)]); l(&[(6., 10.), (6., 14.)]); l(&[(9.5, 10.), (9.5, 14.)]); l(&[(13., 10.), (13., 14.)]); }
         Sym::Netz => { k(12., 12., 9.5); l(&[(2.5, 12.), (21.5, 12.)]); l(&[(12., 2.5), (8.5, 7.), (8., 12.), (8.5, 17.), (12., 21.5), (15.5, 17.), (16., 12.), (15.5, 7.), (12., 2.5)]); }
         Sym::Test => { l(&[(3., 17.), (3., 14.), (5., 9.), (9., 6.), (12., 5.5), (15., 6.), (19., 9.), (21., 14.), (21., 17.)]); l(&[(12., 16.), (16.5, 10.)]); k(12., 16.5, 1.5); }
+        Sym::Kuchen => { l(&bogen(11., 13., 8.5, 0.0, 270.0)); l(&[(11., 4.5), (11., 13.), (19.5, 13.)]); l(&bogen(14., 10., 7.5, 270.0, 360.0)); l(&[(14., 2.5), (14., 10.), (21.5, 10.)]); }
+        Sym::Info => { k(12., 12., 9.5); l(&[(12., 11.), (12., 17.)]); k(12., 7.5, 0.6); }
+        Sym::Blatt => { l(&[(5., 19.), (4.5, 12.), (8., 6.5), (14., 4.), (21., 3.5), (20., 11.), (17., 16.5), (11., 18.5), (5.5, 17.)]); l(&[(3., 21.5), (6., 16.), (11., 11.5), (15., 9.)]); }
+        Sym::Waage => { l(&[(12., 3.), (12., 21.)]); l(&[(8., 21.), (16., 21.)]); l(&[(4., 6.), (20., 6.)]); for x in [5., 19.] { l(&[(x - 3.5, 14.), (x, 6.), (x + 3.5, 14.), (x + 2.0, 16.), (x - 2.0, 16.), (x - 3.5, 14.)]); } }
+        Sym::Foto => { b(3., 4., 18., 16.); k(8.5, 9.5, 1.8); l(&[(3., 18.), (9., 13.5), (12., 16.), (16., 11.), (21., 16.)]); }
+        Sym::Video => { b(2.5, 6., 13., 12.); l(&[(15.5, 11.), (21.5, 7.), (21.5, 17.), (15.5, 13.)]); }
+        Sym::Fenster => { l(&[(3., 5.5), (10.5, 4.5), (10.5, 11.5), (3., 11.5), (3., 5.5)]); l(&[(13., 4.2), (21., 3.), (21., 11.5), (13., 11.5), (13., 4.2)]); l(&[(3., 13.5), (10.5, 13.5), (10.5, 20.), (3., 19.), (3., 13.5)]); l(&[(13., 13.5), (21., 13.5), (21., 21.5), (13., 20.4), (13., 13.5)]); }
+        Sym::Wolke => { l(&[(7., 19.), (4., 18.), (2.5, 15.), (4., 12.), (6.5, 11.2), (7.5, 8.), (10.5, 5.5), (14., 5.8), (17., 8.5), (17.6, 11.2), (20.3, 12.), (21.6, 15.), (20., 18.), (17.5, 19.), (7., 19.)]); }
+        Sym::Dokument => { l(&[(14., 2.5), (5., 2.5), (5., 21.5), (19., 21.5), (19., 7.5), (14., 2.5), (14., 7.5), (19., 7.5)]); l(&[(8.5, 12.5), (15.5, 12.5)]); l(&[(8.5, 16.5), (15.5, 16.5)]); }
+        Sym::Uhr => { k(12., 12., 9.5); l(&[(12., 6.5), (12., 12.), (16., 14.5)]); }
+        Sym::Muell => { l(&[(3.5, 6.), (20.5, 6.)]); l(&[(8.5, 6.), (8.5, 3.), (15.5, 3.), (15.5, 6.)]); l(&[(5.5, 6.), (6.5, 21.), (17.5, 21.), (18.5, 6.)]); l(&[(10., 10.), (10., 17.)]); l(&[(14., 10.), (14., 17.)]); }
+        Sym::Punkte => { for x in [5., 12., 19.] { k(x, 12., 1.2); } }
+        Sym::Ziel => { k(12., 12., 7.); for (x, y) in [(0., -1.), (0., 1.), (1., 0.), (-1., 0.)] { l(&[(12. + 4. * x, 12. + 4. * y), (12. + 10.5 * x, 12. + 10.5 * y)]); } }
+        Sym::Ordner => { l(&[(3., 19.5), (3., 4.5), (9., 4.5), (11.5, 7.5), (21., 7.5), (21., 19.5), (3., 19.5)]); }
+        Sym::Kreuz => { l(&[(5.5, 5.5), (18.5, 18.5)]); l(&[(18.5, 5.5), (5.5, 18.5)]); }
+        Sym::Haken => { l(&[(4., 12.5), (9.5, 18.), (20., 6.5)]); }
+        Sym::Drehen => { l(&bogen(12., 12., 8.5, 20.0, 320.0)); l(&[(20.5, 3.), (20.5, 8.5), (15., 8.5)]); }
+        Sym::Warnung => { l(&[(12., 3.), (22., 20.5), (2., 20.5), (12., 3.)]); l(&[(12., 9.5), (12., 14.5)]); k(12., 17.5, 0.5); }
+        Sym::Ton => { l(&[(11.5, 5.), (6.5, 9.), (3., 9.), (3., 15.), (6.5, 15.), (11.5, 19.), (11.5, 5.)]); l(&bogen(11.5, 12., 4.5, 320.0, 400.0)); l(&bogen(11.5, 12., 8.5, 315.0, 405.0)); }
+        Sym::Funk => { k(12., 18.5, 1.0); for (i, w) in [(4.5, 45.0f32), (9.0, 45.0), (13.5, 45.0)] { l(&bogen(12., 18.5, i, 270.0 - w, 270.0 + w)); } }
+        Sym::Usb => { l(&[(12., 21.), (12., 3.)]); l(&[(9.5, 5.5), (12., 2.5), (14.5, 5.5)]); l(&[(12., 17.), (6., 13.), (6., 9.5)]); l(&[(12., 14.), (18., 11.), (18., 8.)]); k(12., 20.5, 1.5); }
+        Sym::Bluetooth => { l(&[(6., 7.), (17.5, 17.), (12., 22.), (12., 2.), (17.5, 7.), (6., 17.)]); }
+        Sym::Tastatur => { b(2., 6., 20., 12.); for x in [6., 10., 14., 18.] { k(x, 10., 0.5); } l(&[(7.5, 14.5), (16.5, 14.5)]); }
+        Sym::Stift => { l(&[(4., 16.), (15.5, 4.5), (19.5, 8.5), (8., 20.), (4., 20.), (4., 16.)]); l(&[(13., 7.), (17., 11.)]); l(&[(12., 21.), (21., 21.)]); }
+        Sym::Spalten => { b(3., 4., 18., 16.); l(&[(9., 4.), (9., 20.)]); l(&[(15., 4.), (15., 20.)]); }
+        Sym::Raster => { for x in 0..5 { for y in 0..5 { k(4. + 4. * x as f32, 4. + 4. * y as f32, 0.5); } } }
+        Sym::Schloss => { b(4.5, 11., 15., 10.); l(&[(8., 11.), (8., 7.), (9.5, 4.), (12., 3.), (14.5, 4.), (16., 7.), (16., 11.)]); }
         Sym::Zahnrad => { k(12., 12., 3.5); k(12., 12., 7.5); for i in 0..8 { let a = i as f32 * std::f32::consts::FRAC_PI_4; l(&[(12. + 7.5 * a.cos(), 12. + 7.5 * a.sin()), (12. + 10.5 * a.cos(), 12. + 10.5 * a.sin())]); } }
     }
 }
@@ -185,9 +215,90 @@ pub fn leise(ui: &mut Ui, t: impl Into<String>) -> Response {
 pub fn hinweis(ui: &mut Ui, c: Color32, t: &str) {
     Frame::new().fill(c.gamma_multiply(0.14)).stroke(Stroke::new(1.0, c.gamma_multiply(0.55))).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.add(Label::new(t).wrap());
+        if c != SCHLECHT { ui.add(Label::new(t).wrap()); return; }
+        ui.horizontal(|ui| {
+            let b = (ui.available_width() - 150.0).max(120.0);
+            ui.vertical(|ui| { ui.set_width(b); ui.add(Label::new(t).wrap().selectable(true)); });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| kopierknopf(ui, t));
+        });
     });
 }
+/// Fehler mit Knopf zum Kopieren
+pub fn fehler(ui: &mut Ui, t: &str) {
+    if t.starts_with("Abgebrochen") { return hinweis(ui, MITTEL, t); }
+    hinweis(ui, SCHLECHT, t);
+}
+pub fn fehlertext(t: &str) -> String { format!("Rigly {} · {}\n{t}", env!("CARGO_PKG_VERSION"), crate::util::jetzt()) }
+pub fn kopierknopf(ui: &mut Ui, t: &str) {
+    let id = Id::unique(("kopiert", t.len(), t.chars().take(40).collect::<String>()));
+    let jetzt = ui.input(|i| i.time);
+    let eben = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|x| jetzt - x < 2.5);
+    if ui.button(if eben { "Kopiert" } else { "Fehler kopieren" }).clicked() { ui.ctx().copy_text(fehlertext(t)); ui.data_mut(|d| d.insert_temp(id, jetzt)); }
+}
+/// Karte mit farbigem Rand, die sich anklicken lässt
+pub fn wahlkarte(ui: &mut Ui, an: bool, rand_c: Option<Color32>, groesse: Vec2, f: impl FnOnce(&mut Ui)) -> Response {
+    let (r, a) = ui.allocate_exact_size(groesse, Sense::click());
+    let ak = akzent(ui);
+    let d = ui.visuals().dark_mode;
+    let bg = if a.hovered() { ui.visuals().widgets.inactive.weak_bg_fill } else { kartenfarbe(ui) };
+    let st = if an { Stroke::new(2.0, ak) } else if a.has_focus() || a.hovered() { Stroke::new(1.0, ak) } else { Stroke::new(1.0, rand_c.unwrap_or(rand(d))) };
+    ui.painter().rect(r, 11.0, bg, st, StrokeKind::Inside);
+    let mut k = ui.new_child(UiBuilder::new().max_rect(r.shrink(13.0)).layout(Layout::top_down(Align::LEFT)));
+    k.set_clip_rect(r.shrink(2.0).intersect(ui.clip_rect()));
+    f(&mut k);
+    a.on_hover_cursor(CursorIcon::PointingHand)
+}
+/// n gleich breite Spalten; gibt die Breite einer Kachel zurück
+pub fn spaltenbreite(ui: &Ui, n: usize) -> f32 { ((ui.available_width() - ui.spacing().item_spacing.x * (n as f32 - 1.0)) / n as f32).floor() }
+/// kleine Wertkachel: Bezeichnung oben, Zahl darunter
+pub fn wert(ui: &mut Ui, breite: f32, t: &str, w: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(breite, 60.0), Sense::hover());
+    ui.painter().rect_filled(r, 9.0, ui.visuals().widgets.inactive.weak_bg_fill);
+    let p = ui.painter_at(r.shrink(4.0));
+    p.text(r.left_top() + vec2(13.0, 11.0), Align2::LEFT_TOP, t, FontId::proportional(12.5), schwach(ui));
+    p.text(r.left_bottom() + vec2(13.0, -9.0), Align2::LEFT_BOTTOM, w, FontId::new(18.0, FontFamily::Name("fett".into())), ui.visuals().override_text_color.unwrap());
+}
+/// Kopf mit Knöpfen rechts
+pub fn kopf_mit(ui: &mut Ui, t: &str, u: &str, rechts: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let b = ui.available_width();
+        ui.vertical(|ui| { ui.set_width(b * 0.56); ui.heading(t); let c = schwach(ui); ui.add(Label::new(RichText::new(u).color(c)).wrap()); });
+        ui.with_layout(Layout::right_to_left(Align::Center), rechts);
+    });
+    ui.add_space(6.0);
+}
+
+// ------------------------------------------------------------------ Hardware-Bilder (selbst gezeichnet)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Bild { Nvme, Ssd, Hdd, Stick, Sd, Cpu, Gpu, Ram, Akku, Laptop, Mainboard }
+/// Zeichnet ein Bild in die Mitte von `r`. Raster 120 x 72.
+pub fn bild(p: &Painter, r: Rect, b: Bild) {
+    let s = (r.width() / 120.0).min(r.height() / 72.0);
+    let o = r.center() - vec2(60.0, 36.0) * s;
+    let k = |x: f32, y: f32, w: f32, h: f32, rr: f32, c: (u8, u8, u8)| { p.rect_filled(Rect::from_min_size(o + vec2(x, y) * s, vec2(w, h) * s), rr * s, Color32::from_rgb(c.0, c.1, c.2)); };
+    let kr = |x: f32, y: f32, rr: f32, c: (u8, u8, u8)| { p.circle_filled(o + vec2(x, y) * s, rr * s, Color32::from_rgb(c.0, c.1, c.2)); };
+    let li = |a: (f32, f32), b: (f32, f32), w: f32, c: (u8, u8, u8)| { p.line_segment([o + vec2(a.0, a.1) * s, o + vec2(b.0, b.1) * s], Stroke::new(w * s, Color32::from_rgb(c.0, c.1, c.2))); };
+    const GRUEN: (u8, u8, u8) = (22, 110, 84);
+    const DUNKEL: (u8, u8, u8) = (38, 40, 54);
+    const GOLD: (u8, u8, u8) = (214, 164, 60);
+    const VIO: (u8, u8, u8) = (103, 76, 196);
+    const HELL: (u8, u8, u8) = (196, 199, 212);
+    match b {
+        Bild::Nvme => { k(4., 20., 112., 32., 3., GRUEN); for i in 0..6 { k(3., 22. + i as f32 * 4.8, 6., 2.8, 0.5, GOLD); } k(18., 26., 26., 20., 2., DUNKEL); k(48., 26., 26., 20., 2., DUNKEL); k(80., 28., 16., 16., 2., (70, 73, 90)); kr(115., 36., 4.5, (120, 124, 140)); }
+        Bild::Ssd => { k(24., 8., 72., 56., 5., (62, 65, 82)); k(30., 14., 60., 32., 3., (84, 88, 108)); k(36., 21., 34., 5., 2., HELL); k(36., 31., 22., 4., 2., (140, 144, 162)); k(38., 59., 26., 5., 1., GOLD); }
+        Bild::Hdd => { k(26., 2., 68., 68., 6., (120, 124, 142)); kr(58., 34., 26., (214, 216, 226)); kr(58., 34., 8., (150, 154, 170)); kr(58., 34., 3., (90, 93, 110)); li((85., 62.), (64., 40.), 6., DUNKEL); kr(85., 61., 6., DUNKEL); }
+        Bild::Stick => { k(12., 20., 72., 32., 7., VIO); k(84., 26., 26., 20., 2., HELL); k(92., 30., 6., 4., 0.5, DUNKEL); k(92., 38., 6., 4., 0.5, DUNKEL); kr(22., 36., 4., (255, 255, 255)); k(34., 32., 34., 8., 3., (150, 126, 232)); }
+        Bild::Sd => { p.add(Shape::convex_polygon([(36., 4.), (72., 4.), (86., 18.), (86., 68.), (36., 68.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::from_rgb(62, 65, 82), Stroke::NONE)); for i in 0..5 { k(41. + i as f32 * 7., 9., 4.5, 12., 1., GOLD); } k(42., 32., 38., 26., 3., VIO); }
+        Bild::Cpu => { for i in 0..7 { let a = 32. + i as f32 * 9.; k(a, 2., 4., 68., 1., GOLD); k(26., 8. + i as f32 * 9. - 4., 68., 4., 1., GOLD); } k(30., 6., 60., 60., 4., GRUEN); k(40., 16., 40., 40., 4., HELL); k(46., 23., 18., 3., 1., (130, 134, 152)); k(46., 30., 26., 3., 1., (130, 134, 152)); }
+        Bild::Gpu => { k(4., 8., 5., 60., 1., (150, 154, 170)); k(9., 14., 104., 42., 6., DUNKEL); k(26., 56., 50., 6., 1., GOLD); for x in [38., 82.] { kr(x, 35., 17., (74, 78, 98)); for i in 0..6 { let w = i as f32 * std::f32::consts::PI / 3.0; li((x, 35.), (x + 14. * w.cos(), 35. + 14. * w.sin()), 3., (150, 126, 232)); } kr(x, 35., 4.5, DUNKEL); } }
+        Bild::Ram => { k(4., 18., 112., 34., 3., GRUEN); for i in 0..4 { k(12. + i as f32 * 26., 24., 18., 18., 2., DUNKEL); } for i in 0..20 { if i != 11 { k(8. + i as f32 * 5.2, 50., 3.4, 7., 0.5, GOLD); } } }
+        Bild::Akku => { k(14., 16., 84., 40., 7., DUNKEL); k(98., 28., 7., 16., 2., (120, 124, 142)); k(21., 23., 70., 26., 4., (46, 160, 97)); p.add(Shape::convex_polygon([(60., 24.), (47., 38.), (56., 38.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::WHITE, Stroke::NONE)); p.add(Shape::convex_polygon([(52., 48.), (65., 34.), (56., 34.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::WHITE, Stroke::NONE)); }
+        Bild::Laptop => { k(24., 6., 72., 48., 4., DUNKEL); k(29., 11., 62., 38., 2., (232, 226, 252)); let q = [(33., 32.), (46., 32.), (52., 18.), (60., 43.), (67., 27.), (72., 32.), (87., 32.)]; for w in q.windows(2) { li(w[0], w[1], 2.5, VIO); } p.add(Shape::convex_polygon([(20., 56.), (100., 56.), (112., 66.), (8., 66.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::from_rgb(130, 134, 152), Stroke::NONE)); }
+        Bild::Mainboard => { k(26., 2., 68., 68., 4., GRUEN); k(34., 12., 24., 24., 2., HELL); for i in 0..3 { k(66. + i as f32 * 8., 8., 4., 34., 1., DUNKEL); } k(32., 46., 46., 5., 1., DUNKEL); k(32., 56., 34., 5., 1., DUNKEL); kr(84., 58., 5., (196, 199, 212)); }
+    }
+}
+pub fn bild_ui(ui: &mut Ui, b: Bild, g: Vec2) { let (r, _) = ui.allocate_exact_size(g, Sense::hover()); bild(ui.painter(), r, b); }
+
 pub fn reiter<T: PartialEq + Copy>(ui: &mut Ui, w: &mut T, v: &[(T, &str)]) -> bool {
     let mut neu = false;
     ui.horizontal_wrapped(|ui| {

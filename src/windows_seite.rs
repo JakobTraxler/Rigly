@@ -215,15 +215,16 @@ pub struct SeiteWindows {
     pub erg: Laden<Vec<Ereignis>>,
     pub pkt: Laden<Vec<Punkt>>,
     pkt_lief: bool,
-    pub plan: Laden<Vec<Plan>>,
-    plan_lief: bool,
+    pub modus: Laden<u8>,
+    modus_job: Option<Job<u8>>,
+    pub hersteller: Option<(String, Option<&'static str>)>,
     pub fress: Laden<crate::strom::Fresser>,
     fress_zeit: f64,
     pub tw: Option<Vec<bool>>,
 }
 impl SeiteWindows {
     pub fn hardware(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        kopf(ui, "Hardware", "Was in diesem Rechner steckt.");
+        kopf(ui, "Geräteinformationen", "Was in diesem Rechner steckt.");
         self.hw.pruef();
         if self.hw.nie() { self.hw.start(|_| hardware_laden()); }
         ui.horizontal(|ui| {
@@ -234,15 +235,21 @@ impl SeiteWindows {
             } }
             if self.hw.laeuft() { ui.spinner(); ui.label("Windows wird befragt …"); }
         });
-        if let Some(f) = &self.hw.fehler { hinweis(ui, SCHLECHT, f); }
+        if let Some(f) = &self.hw.fehler { fehler(ui, f); }
         let v = self.hw.da.clone().unwrap_or_default();
+        let akku = sperre(&g.live.d).akku.is_some();
         ui.columns(2, |c| {
             // Karten so verteilen, dass beide Spalten etwa gleich lang werden
             let mut h = [0usize; 2];
             for x in &v {
                 let i = if h[0] <= h[1] { 0 } else { 1 };
                 h[i] += x.z.len() + 2;
-                karte(&mut c[i], |ui| { ui.set_width(ui.available_width()); ui.label(fett(&x.g, 16.0)); for (n, w) in &x.z { zeile(ui, n, w); } });
+                karte(&mut c[i], |ui| { ui.set_width(ui.available_width()); ui.horizontal(|ui| {
+                    let b = match x.g.as_str() { "Prozessor" => Some(Bild::Cpu), "Arbeitsspeicher" => Some(Bild::Ram), "Grafik" => Some(Bild::Gpu), "Laufwerke" => Some(Bild::Nvme), "Gerät" => Some(if akku { Bild::Laptop } else { Bild::Mainboard }), _ => None };
+                    let c = akzent(ui);
+                    match b { Some(b) => bild_ui(ui, b, vec2(72.0, 44.0)), None => { let (r, _) = ui.allocate_exact_size(vec2(72.0, 44.0), Sense::hover()); symbol(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(32.0)), match x.g.as_str() { "Windows" => Sym::Fenster, "Ton" => Sym::Ton, _ => Sym::Netz }, c); } }
+                    ui.label(fett(&x.g, 17.0));
+                }); ui.add_space(4.0); for (n, w) in &x.z { zeile(ui, n, w); } });
             }
         });
     }
@@ -285,7 +292,7 @@ impl SeiteWindows {
                     if ui.button("Zuverlässigkeitsverlauf von Windows").clicked() { let _ = still(sys32("perfmon.exe")).arg("/rel").spawn(); }
                     if self.erg.laeuft() { ui.spinner(); ui.label("Ereignisse werden gelesen …"); }
                 });
-                if let Some(f) = &self.erg.fehler { hinweis(ui, SCHLECHT, f); }
+                if let Some(f) = &self.erg.fehler { fehler(ui, f); }
                 if self.erg.da.is_none() { return; }
                 if v.is_empty() { return hinweis(ui, GUT, "In den letzten 60 Tagen ist nichts abgestürzt."); }
                 let mut z: HashMap<String, usize> = HashMap::new();
@@ -329,7 +336,7 @@ impl SeiteWindows {
                     }
                     if self.pkt.laeuft() { ui.spinner(); }
                 });
-                if let Some(f) = &self.pkt.fehler { hinweis(ui, SCHLECHT, f); }
+                if let Some(f) = &self.pkt.fehler { fehler(ui, f); }
                 let v = self.pkt.da.clone().unwrap_or_default();
                 if self.pkt.da.is_some() && v.is_empty() { hinweis(ui, MITTEL, "Es gibt keine Wiederherstellungspunkte. Vielleicht ist der Computerschutz ausgeschaltet."); }
                 egui_tabelle(ui, "pkt", &[Column::initial(80.0), Column::initial(160.0), Column::remainder()])
@@ -395,7 +402,7 @@ impl SeiteWindows {
                     ui.label(format!("{} W", zahl(x.watt.unwrap() as f64, 1)));
                 });
             }
-            let Some(f) = self.fress.da.clone() else { if let Some(e) = &self.fress.fehler { hinweis(ui, MITTEL, e); } return };
+            let Some(f) = self.fress.da.clone() else { if let Some(e) = &self.fress.fehler { fehler(ui, e); } return };
             if f.karte.is_some() || !f.gpu.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -431,6 +438,7 @@ impl SeiteWindows {
     }
     pub fn energie(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         kopf(ui, "Akku & Energie", "Wie viel Watt hereinkommen, wie viel der Laptop braucht und wie es dem Akku geht.");
+        self.modus_karte(ui, g);
         let d = sperre(&g.live.d).clone();
         match &d.akku {
             None => hinweis(ui, BLAU, "In diesem Rechner steckt kein Akku."),
@@ -495,30 +503,41 @@ impl SeiteWindows {
             }
         }
         self.fresser(ui, g, &d);
-        self.plan.pruef();
-        let frei = !g.kon.laeuft();
-        if self.plan.nie() || (self.plan_lief && frei) { self.plan_lief = false; self.plan.start(|_| plaene()); }
+    }
+    fn modus_karte(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
+        self.modus.pruef();
+        if self.modus.nie() { self.modus.start(|_| crate::modus::lesen()); }
+        if let Some(r) = self.modus_job.as_ref().and_then(|j| j.fertig()) {
+            self.modus_job = None;
+            match r { Ok(m) => self.modus.da = Some(m), Err(e) => { g.sag(e, false); self.modus.start(|_| crate::modus::lesen()); } }
+        }
+        let ist = self.modus.da;
+        let mut neu = None;
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| { ui.label(fett("Energieplan", 16.0)); if self.plan.laeuft() { ui.spinner(); } });
-            let v = self.plan.da.clone().unwrap_or_default();
-            for p in &v {
-                if ui.radio(p.an, &p.name).clicked() && !p.an && frei {
-                    let r = still(sys32("powercfg.exe")).args(["/setactive", &p.id]).output();
-                    if !r.is_ok_and(|o| o.status.success()) { g.sag("Der Energieplan ließ sich nicht umstellen.", false); }
-                    self.plan.start(|_| plaene());
-                }
-            }
-            if let Some(f) = &self.plan.fehler { hinweis(ui, SCHLECHT, f); }
+            ui.horizontal(|ui| { ui.label(fett("Leistung", 16.0)); if self.modus_job.is_some() || self.modus.laeuft() { ui.spinner(); } });
+            let b = spaltenbreite(ui, 3);
+            ui.horizontal(|ui| for (i, (s, t, u, w)) in [(Sym::Blatt, "Energie sparen", "Leise und kühl, der Akku hält am längsten.", "Gut für unterwegs"), (Sym::Waage, "Ausbalanciert", "Schnell, wenn es nötig ist, sonst sparsam.", "Gut für jeden Tag"), (Sym::Blitz, "Volle Leistung", "Der Laptop gibt alles, der Lüfter wird lauter.", "Am besten am Netzteil")].into_iter().enumerate() {
+                let an = ist == Some(i as u8);
+                let a = wahlkarte(ui, an, None, vec2(b, 132.0), |ui| {
+                    ui.horizontal(|ui| { let c = akzent(ui); sym_ui(ui, s, 24.0, c); if an { ui.with_layout(Layout::right_to_left(Align::Center), |ui| marke(ui, "aktiv", c)); } });
+                    ui.label(fett(t, 15.5));
+                    leise(ui, u);
+                    ui.label(RichText::new(w).size(12.5));
+                });
+                if a.clicked() && !an && self.modus_job.is_none() { neu = Some(i as u8); }
+            });
+            let (n, p) = self.hersteller.get_or_insert_with(crate::modus::hersteller).clone();
+            leise(ui, match p {
+                Some(p) => format!("Rigly schaltet den Leistungsmodus von Windows. {n} hat zusätzlich eigene Stufen für Lüfter und Höchstleistung. Die stellst du in {p} ein."),
+                None => "Rigly schaltet den Leistungsmodus von Windows.".into(),
+            });
             ui.horizontal(|ui| {
-                if !v.iter().any(|p| p.name.contains("Ultimati") || p.name.contains("Ultimate")) && ui.add_enabled(frei, Button::new("„Ultimative Leistung“ hinzufügen")).clicked() {
-                    self.plan_lief = g.befehl("Energieplan hinzufügen", vec![schritt("Energieplan „Ultimative Leistung“ hinzufügen", sys32("powercfg.exe"), &["-duplicatescheme", "e9a42b02-d5df-448d-aa00-03f14749eb61"])]);
-                }
                 if ui.button("Erweiterte Einstellungen").clicked() { let _ = still(sys32("control.exe")).arg("powercfg.cpl,,3").spawn(); }
                 if ui.button("Windows-Energieeinstellungen").clicked() { oeffnen("ms-settings:powersleep"); }
             });
-            leise(ui, "Viele Laptops haben nur „Ausbalanciert“ und regeln den Rest über den Leistungsmodus in den Windows-Einstellungen.");
         });
+        if let Some(m) = neu { self.modus_job = Some(Job::start(move |_| crate::modus::setzen(m))); }
     }
 }
 
@@ -627,6 +646,10 @@ mod tests {
     #[ignore]
     fn echtes_windows() {
         let mut v = crate::tests_hw::echt();
+        v.extend(crate::modus::echt());
+        v.extend(crate::platten::echt());
+        v.extend(crate::treiber::echt());
+        v.extend(crate::jagd::echt());
         v.extend(crate::programme::echt());
         v.extend(crate::aufraeumen::echt());
         v.push(("Hardware", hardware_laden().map(|h| format!("{:?}", h.iter().map(|x| (&x.g, &x.z)).collect::<Vec<_>>()))));
