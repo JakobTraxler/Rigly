@@ -214,7 +214,7 @@ impl SeiteLive {
             ("Prozessor", format!("{:.0} %", d.cpu), d.cpu_temp.map(|t| format!("{t:.0} °C")).unwrap_or_default(), &d.v.cpu, 100.0, ak),
             ("Grafikkarte", format!("{gl:.0} %"), d.gpus.get(gi).and_then(|g| g.temp).map(|t| format!("{t:.0} °C")).unwrap_or_default(), gv, 100.0, BLAU),
             ("Arbeitsspeicher", gib(d.ram_belegt), format!("von {}", gib(d.ram_ges)), &d.v.ram, 100.0, GUT),
-            ("Datenträger", rate(io as f64), "lesen und schreiben".into(), &d.v.io, max_io, MITTEL),
+            ("Datenträger", rate(io as f64), "gesamt".into(), &d.v.io, max_io, MITTEL),
             ("Strom", d.strom.programme.map(|w| format!("{} W", zahl(w as f64, 0))).unwrap_or("–".into()), "geschätzt".into(), &d.v.prog_watt, max_w, TUERKIS),
         ];
         let b = spaltenbreite(ui, 5);

@@ -346,7 +346,7 @@ impl SeiteUpdates {
             let (r, _) = ui.allocate_exact_size(vec2(b, 62.0), Sense::hover());
             let st = ui.visuals().widgets.noninteractive.bg_stroke;
             ui.painter().rect(r, 11.0, kartenfarbe(ui), st, StrokeKind::Inside);
-            let mut k = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(14.0, 8.0))));
+            let mut k = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(14.0, 8.0))).layout(Layout::top_down(Align::LEFT)));
             k.spacing_mut().item_spacing.y = 2.0;
             leise(&mut k, t);
             k.add(Label::new(fett(x, 17.0)).truncate());

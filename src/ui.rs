@@ -49,6 +49,7 @@ pub fn stil(ctx: &Context) {
             s.spacing.item_spacing = vec2(8.0, 7.0);
             s.spacing.button_padding = vec2(12.0, 6.0);
             s.spacing.interact_size.y = 28.0;
+            s.spacing.window_margin = Margin::same(20);
             s.interaction.selectable_labels = false;
             let v = &mut s.visuals;
             let (bg, text, feld, hover) = if dunkel {
@@ -165,12 +166,12 @@ pub fn sym_ui(ui: &mut Ui, s: Sym, g: f32, c: Color32) {
     symbol(ui.painter(), r, s, c);
 }
 pub fn menuepunkt(ui: &mut Ui, s: Sym, t: &str, an: bool, zahl: usize) -> bool {
-    let (r, a) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let (r, a) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     a.widget_info(|| WidgetInfo::selected(Role::Button, true, an, t));
     let ak = akzent(ui);
     if an {
         ui.painter().rect_filled(r, 7.0, ui.visuals().selection.bg_fill);
-        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(0.0, 7.0), vec2(3.0, 18.0)), 2.0, ak);
+        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(0.0, 6.0), vec2(3.0, 18.0)), 2.0, ak);
     } else if a.hovered() || a.has_focus() {
         ui.painter().rect_filled(r, 7.0, ui.visuals().widgets.inactive.bg_fill);
     }
@@ -290,7 +291,7 @@ pub fn bild(p: &Painter, r: Rect, b: Bild) {
         Bild::Stick => { k(12., 20., 72., 32., 7., VIO); k(84., 26., 26., 20., 2., HELL); k(92., 30., 6., 4., 0.5, DUNKEL); k(92., 38., 6., 4., 0.5, DUNKEL); kr(22., 36., 4., (255, 255, 255)); k(34., 32., 34., 8., 3., (150, 126, 232)); }
         Bild::Sd => { p.add(Shape::convex_polygon([(36., 4.), (72., 4.), (86., 18.), (86., 68.), (36., 68.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::from_rgb(62, 65, 82), Stroke::NONE)); for i in 0..5 { k(41. + i as f32 * 7., 9., 4.5, 12., 1., GOLD); } k(42., 32., 38., 26., 3., VIO); }
         Bild::Cpu => { for i in 0..7 { let a = 32. + i as f32 * 9.; k(a, 2., 4., 68., 1., GOLD); k(26., 8. + i as f32 * 9. - 4., 68., 4., 1., GOLD); } k(30., 6., 60., 60., 4., GRUEN); k(40., 16., 40., 40., 4., HELL); k(46., 23., 18., 3., 1., (130, 134, 152)); k(46., 30., 26., 3., 1., (130, 134, 152)); }
-        Bild::Gpu => { k(4., 8., 5., 60., 1., (150, 154, 170)); k(9., 14., 104., 42., 6., DUNKEL); k(26., 56., 50., 6., 1., GOLD); for x in [38., 82.] { kr(x, 35., 17., (74, 78, 98)); for i in 0..6 { let w = i as f32 * std::f32::consts::PI / 3.0; li((x, 35.), (x + 14. * w.cos(), 35. + 14. * w.sin()), 3., (150, 126, 232)); } kr(x, 35., 4.5, DUNKEL); } }
+        Bild::Gpu => { k(4., 8., 5., 60., 1., (150, 154, 170)); k(9., 14., 104., 42., 6., (62, 65, 84)); k(26., 56., 50., 6., 1., GOLD); for x in [38., 82.] { kr(x, 35., 17., (92, 96, 120)); for i in 0..6 { let w = i as f32 * std::f32::consts::PI / 3.0; li((x, 35.), (x + 14. * w.cos(), 35. + 14. * w.sin()), 3., (150, 126, 232)); } kr(x, 35., 4.5, DUNKEL); } }
         Bild::Ram => { k(4., 18., 112., 34., 3., GRUEN); for i in 0..4 { k(12. + i as f32 * 26., 24., 18., 18., 2., DUNKEL); } for i in 0..20 { if i != 11 { k(8. + i as f32 * 5.2, 50., 3.4, 7., 0.5, GOLD); } } }
         Bild::Akku => { k(14., 16., 84., 40., 7., DUNKEL); k(98., 28., 7., 16., 2., (120, 124, 142)); k(21., 23., 70., 26., 4., (46, 160, 97)); p.add(Shape::convex_polygon([(60., 24.), (47., 38.), (56., 38.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::WHITE, Stroke::NONE)); p.add(Shape::convex_polygon([(52., 48.), (65., 34.), (56., 34.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::WHITE, Stroke::NONE)); }
         Bild::Laptop => { k(24., 6., 72., 48., 4., DUNKEL); k(29., 11., 62., 38., 2., (232, 226, 252)); let q = [(33., 32.), (46., 32.), (52., 18.), (60., 43.), (67., 27.), (72., 32.), (87., 32.)]; for w in q.windows(2) { li(w[0], w[1], 2.5, VIO); } p.add(Shape::convex_polygon([(20., 56.), (100., 56.), (112., 66.), (8., 66.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::from_rgb(130, 134, 152), Stroke::NONE)); }
@@ -367,7 +368,18 @@ pub fn ring(ui: &mut Ui, anteil: f32, g: f32, c: Color32, mitte: &str) {
 pub fn marke(ui: &mut Ui, t: &str, c: Color32) {
     let d = ui.visuals().dark_mode;
     let tc = if d { c.lerp_to_gamma(Color32::WHITE, 0.35) } else { c.lerp_to_gamma(Color32::BLACK, 0.35) };
-    Frame::new().fill(c.gamma_multiply(0.16)).corner_radius(6).inner_margin(Margin::symmetric(7, 2)).show(ui, |ui| ui.label(RichText::new(t).size(12.0).color(tc)));
+    let g = ui.painter().layout_no_wrap(t.into(), FontId::proportional(12.0), tc);
+    let (r, a) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 21.0), Sense::hover());
+    a.widget_info(|| WidgetInfo::labeled(Role::Label, true, t));
+    ui.painter().rect_filled(r, 6.0, c.gamma_multiply(0.16));
+    ui.painter().galley(r.center() - g.size() / 2.0, g, tc);
+}
+/// Marke in der Mitte einer Kachel
+pub fn marke_mitte(ui: &mut Ui, t: &str, c: Color32) {
+    let b = ui.painter().layout_no_wrap(t.into(), FontId::proportional(12.0), c).size().x + 14.0;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
+    let mut k = ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(r.center(), vec2(b.min(r.width()), 21.0))).layout(Layout::left_to_right(Align::Center)));
+    marke(&mut k, t, c);
 }
 pub fn suchfeld(ui: &mut Ui, s: &mut String, h: &str) -> Response {
     ui.add(TextEdit::singleline(s).hint_text(h).desired_width(265.0).margin(Margin::symmetric(10, 6)))
@@ -388,6 +400,7 @@ pub fn warten(ui: &mut Ui, p: &crate::util::Fortschritt) {
         balken(ui, a, ui.available_width().min(520.0), 8.0, c);
     }
 }
+pub fn eintraege(n: usize) -> String { if n == 1 { "1 Eintrag".into() } else { format!("{n} Einträge") } }
 pub fn zeile(ui: &mut Ui, n: &str, w: impl Into<String>) {
     let w = w.into();
     if w.is_empty() {

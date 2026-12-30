@@ -236,7 +236,7 @@ impl Assistent {
                     let Was::Reg(z) = &r.was else { continue };
                     let t = z.pfad.split_once('\\').map(|x| x.1).unwrap_or(&z.pfad);
                     let t = match &z.wert { Some(x) => format!("{t} : {x}"), None => t.to_string() };
-                    zeile_rest(ui, r.an, r.sicher, &t, &r.grund, &format!("{} Einträge", r.zahl), Sym::Registry, 48.0).then(|| r.an = !r.an);
+                    zeile_rest(ui, r.an, r.sicher, &t, &r.grund, &eintraege(r.zahl), Sym::Registry, 48.0).then(|| r.an = !r.an);
                 }
             }
         });

@@ -181,10 +181,10 @@ impl App {
         ui.add_space(8.0);
         let haenger = sperre(&self.g.live.d).prozesse.iter().filter(|p| p.haengt).count();
         ScrollArea::vertical().max_height(ui.available_height() - 44.0).auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = 1.0;
             for (gr, p) in MENUE {
                 if !gr.is_empty() {
-                    ui.add_space(9.0);
+                    ui.add_space(5.0);
                     let c = schwach(ui);
                     ui.horizontal(|ui| { ui.add_space(10.0); ui.label(RichText::new(*gr).size(11.0).color(c)); });
                 }
@@ -423,7 +423,7 @@ impl eframe::App for App {
         if let Some(p) = self.g.weg.take() { self.pr.start(vec![p], &mut self.g); }
         let dunkel = ui.visuals().dark_mode;
         let seite_bg = if dunkel { Color32::from_rgb(31, 32, 41) } else { Color32::WHITE };
-        Panel::left("menue").exact_size(216.0).resizable(false).frame(Frame::new().fill(seite_bg).inner_margin(Margin::symmetric(10, 4))).show(ui, |ui| self.menue(ui));
+        Panel::left("menue").exact_size(228.0).resizable(false).frame(Frame::new().fill(seite_bg).inner_margin(Margin::symmetric(10, 4))).show(ui, |ui| self.menue(ui));
         self.update_leiste(ui);
         if self.g.kon_offen {
             Panel::bottom("konsole").resizable(true).default_size(190.0).frame(Frame::new().fill(seite_bg).inner_margin(Margin::same(12))).show(ui, |ui| self.konsole(ui));
@@ -498,7 +498,7 @@ fn main() {
     let gl = merker.exists() || std::env::args().any(|a| a == "--opengl") || cfg!(feature = "demo");
     let icon = egui::IconData { rgba: include_bytes!("../assets/logo128.rgba").to_vec(), width: 128, height: 128 };
     let mut o = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_title("Rigly").with_inner_size([1240.0, if cfg!(feature = "demo") && std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { 1400.0 } else { 800.0 }]).with_min_inner_size([980.0, 620.0]).with_icon(icon),
+        viewport: ViewportBuilder::default().with_title("Rigly").with_inner_size([1240.0, if cfg!(feature = "demo") && std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { 1400.0 } else { 840.0 }]).with_min_inner_size([980.0, 620.0]).with_icon(icon),
         renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         centered: true,
         ..Default::default()

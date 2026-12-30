@@ -351,7 +351,7 @@ pub fn reste(p: &Prg, alle: &[Prg], tiefe: u8, st: &Stand, f: &Fortschritt) -> E
         let z = Ziel { w, pfad, wert };
         if !(sicher || tiefe > 0) || !reg::erlaubt(&z) || !schon.insert(z.anzeige().to_lowercase()) { return; }
         let n = if z.wert.is_some() { 1 } else { reg_zahl(w, &z.pfad, 4).max(1) };
-        { let mut s = sperre(st); s.reg += 1; s.zuletzt.push((true, z.anzeige(), format!("{n} Einträge"))); }
+        { let mut s = sperre(st); s.reg += 1; s.zuletzt.push((true, z.anzeige(), eintraege(n))); }
         v.push(Rest { was: Was::Reg(z), sicher, an: sicher, groesse: 0, zahl: n, grund: grund.into() });
     };
     if reg::auf(p.w(), &p.schluessel).is_some() { r(&mut v, p.w(), p.schluessel.clone(), None, true, "Eintrag in der Programmliste"); }
@@ -660,7 +660,7 @@ impl SeiteProgramme {
                 r.col(|ui| { let mut an = self.app_wahl.contains(&a.voll); if ui.checkbox(&mut an, "").changed() { if an { self.app_wahl.insert(a.voll.clone()); } else { self.app_wahl.remove(&a.voll); } } });
                 r.col(|ui| { g.sym.zeigen(ui, &a.logo, &app_name(a), 22.0); ui.add(Label::new(app_name(a)).truncate()).on_hover_text(&a.name); if APPS_BEHALTEN.iter().any(|x| a.name.starts_with(x)) { marke(ui, "besser behalten", MITTEL); } });
                 match gr_.get(&a.voll) {
-                    Some(&(x, d)) => { r.col(|ui| { if x > 0 { ui.label(gr(x)); } else { leise(ui, "–").on_hover_text("Windows gibt den Ordner dieser App nicht frei"); } }); r.col(|ui| { ui.label(if d > 0 { gr(d) } else { "–".into() }); }); r.col(|ui| { ui.label(fett(gr(x + d), 14.0)); }); }
+                    Some(&(x, d)) => { r.col(|ui| { if x > 0 { ui.label(gr(x)); } else { leise(ui, "–").on_hover_text("Windows gibt den Ordner dieser App nicht frei"); } }); r.col(|ui| { ui.label(if d > 0 { gr(d) } else { "–".into() }); }); r.col(|ui| { if x + d > 0 { ui.label(fett(gr(x + d), 14.0)); } else { leise(ui, "–"); } }); }
                     None => for _ in 0..3 { r.col(|ui| { leise(ui, "…"); }); },
                 }
                 r.col(|ui| { ui.label(&a.version); });

@@ -479,7 +479,7 @@ impl SeitePlatten {
                     ui.add(Label::new(fett(p.name(), 14.5)).truncate());
                     leise(ui, p.beschreibung());
                     let (m, c) = if self.lauf.as_ref().is_some_and(|l| l.0 == p.nr) || self.pruef.as_ref().is_some_and(|l| l.0 == p.nr) { ("wird bearbeitet", akzent(ui)) } else if p.gesperrt() { ("gesperrt, hier läuft Windows", schwach(ui)) } else if p.offline { ("offline", MITTEL) } else if p.schreibschutz { ("schreibgeschützt", MITTEL) } else if !matches!(t(&p.zustand), "Healthy" | "") { ("meldet ein Problem", SCHLECHT) } else { ("gesund", GUT) };
-                    marke(ui, m, c);
+                    marke_mitte(ui, m, c);
                 }).inner);
                 if a.clicked() { self.wahl = Some(p.nr); self.teil = 0; self.fehler = None; }
             });

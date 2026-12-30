@@ -529,7 +529,7 @@ impl SeiteAufraeumen {
                 let voll = belegt as f32 / v.ges.max(1) as f32;
                 let knapp = if voll > 0.95 { Some(SCHLECHT) } else if voll > 0.88 { Some(MITTEL) } else { None };
                 let teile = self.karten.get(&v.pfad).map(|k| match self.zeichnen.get(&v.pfad) { Some((b, z)) if b.abs_diff(belegt) < 100_000_000 => *z, _ => { let z = kategorien_von(k, belegt); self.zeichnen.insert(v.pfad.clone(), (belegt, z)); z } });
-                let a = wahlkarte(ui, an, knapp, vec2(b.floor(), 118.0), |ui| {
+                let a = wahlkarte(ui, an, knapp, vec2(b.floor(), 124.0), |ui| {
                     ui.horizontal(|ui| { let n = format!("{} ({})", if v.name.is_empty() { "Laufwerk" } else { &v.name }, v.pfad.trim_end_matches('\\')); let bb = ui.available_width() * 0.5; ui.allocate_ui_with_layout(vec2(bb, 20.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(bb); ui.add(Label::new(fett(n, 15.0)).truncate()); });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.add(Label::new(format!("{} von {} belegt", gr(belegt), gr(v.ges))).truncate()); }); });
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
@@ -541,7 +541,7 @@ impl SeiteAufraeumen {
                     }
                     if let Some(c) = knapp { ui.label(RichText::new(format!("Wird knapp: nur noch {} frei", gr(v.frei))).size(12.5).color(c)); }
                     else if let Some(t) = teile.filter(|_| an) {
-                        ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(5.0, 1.0); let mut m: Vec<usize> = (0..10).filter(|i| t[*i] as f64 > v.ges as f64 * 0.012).collect(); m.sort_by_key(|i| std::cmp::Reverse(t[*i])); for i in m.into_iter().take(6) { let (r, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover()); ui.painter().rect_filled(Rect::from_center_size(r.center(), Vec2::splat(8.0)), 2.0, KATART[i].3); let c = schwach(ui); ui.label(RichText::new(KATART[i].2).size(12.0).color(c)); ui.add_space(5.0); } let c = schwach(ui); ui.label(RichText::new(format!("{} frei", gr(v.frei))).size(12.0).color(c)); });
+                        ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(5.0, 1.0); let mut m: Vec<usize> = (0..10).filter(|i| t[*i] as f64 > v.ges as f64 * 0.012).collect(); m.sort_by_key(|i| std::cmp::Reverse(t[*i])); for i in m.into_iter().take(5) { let (r, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover()); ui.painter().rect_filled(Rect::from_center_size(r.center(), Vec2::splat(8.0)), 2.0, KATART[i].3); let c = schwach(ui); ui.label(RichText::new(KATART[i].2).size(12.0).color(c)); ui.add_space(5.0); } let c = schwach(ui); ui.label(RichText::new(format!("{} frei", gr(v.frei))).size(12.0).color(c)); });
                     } else { let c = schwach(ui); ui.label(RichText::new(format!("{} frei", gr(v.frei))).size(12.5).color(c)); }
                 });
                 if a.clicked() && !an { neu = Some(v.pfad.clone()); }
