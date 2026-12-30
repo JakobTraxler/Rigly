@@ -50,6 +50,9 @@ fn sha256(p: &Path) -> Erg<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 pub fn holen(f: &Fortschritt) -> Erg<Ergebnis> {
+    holen_ab(VERSION, f)
+}
+fn holen_ab(hier: &str, f: &Fortschritt) -> Erg<Ergebnis> {
     f.sag("Nach Updates suchen …");
     let o = curl(&["--max-time", "20", "-H", "Accept: application/vnd.github+json", API])?;
     if !o.status.success() {
@@ -57,7 +60,7 @@ pub fn holen(f: &Fortschritt) -> Erg<Ergebnis> {
         return Err(if e.contains("404") { "Auf GitHub gibt es noch keine Version.".into() } else { "GitHub ist gerade nicht erreichbar.".into() });
     }
     let n = lesen(&entziffern(&o.stdout))?;
-    if !neuer(&n.version, VERSION) { return Ok(Ergebnis::Aktuell); }
+    if !neuer(&n.version, hier) { return Ok(Ergebnis::Aktuell); }
     f.sag(format!("Rigly {} wird geladen …", n.version));
     let d = ablage();
     let _ = std::fs::remove_dir_all(&d);
@@ -94,6 +97,18 @@ mod tests {
         assert!(lesen(&j("https://boese.example/Rigly-Setup.exe", &s)).is_err());
         assert!(lesen(&j(gut, "")).is_err() && lesen(&j(gut, "sha256:xyz")).is_err());
         assert!(lesen(r#"{"message":"Not Found"}"#).is_err() && lesen("<html>").is_err());
+    }
+    /// Holt die zuletzt veröffentlichte Version wirklich von GitHub (läuft beim Bau auf GitHub).
+    #[test]
+    #[ignore]
+    fn echtes_windows_update() {
+        let f = Fortschritt::neu();
+        match holen_ab("0.0.1", &f).unwrap() {
+            Ergebnis::Bereit(n, p) => { println!("OK     Update: {} · {} Bytes", n.version, std::fs::metadata(&p).unwrap().len()); assert_eq!(std::fs::metadata(&p).unwrap().len(), n.groesse); assert_eq!(sha256(&p).unwrap(), n.sha); }
+            Ergebnis::Aktuell => panic!("nichts gefunden"),
+        }
+        assert!(matches!(holen_ab("99.0.0", &f).unwrap(), Ergebnis::Aktuell));
+        aufraeumen();
     }
     #[test]
     fn pruefsumme() {
