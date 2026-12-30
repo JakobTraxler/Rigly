@@ -566,7 +566,7 @@ impl SeitePlatten {
         d.grenzen.pruef();
         let (mut zu, mut los, mut wechsel, mut pruef) = (false, None::<Tun>, None::<Maske>, None::<u8>);
         let p = d.p.clone();
-        Modal::new(Id::unique("platte")).show(ui.ctx(), |ui| {
+        fenster("platte").frame(rahmen(ui.ctx())).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
             let n = p.name();
             let tn = d.teil.as_ref().map(|x| if t(&x.buchstabe).is_empty() { format!("Partition {}", x.nr) } else { format!("{}:", t(&x.buchstabe)) }).unwrap_or_default();

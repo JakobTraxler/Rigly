@@ -400,6 +400,9 @@ pub fn warten(ui: &mut Ui, p: &crate::util::Fortschritt) {
         balken(ui, a, ui.available_width().min(520.0), 8.0, c);
     }
 }
+pub fn rahmen(ctx: &Context) -> Frame { Frame::popup(&ctx.global_style()).inner_margin(Margin::same(20)).corner_radius(12) }
+/// Dialogfenster mit genug Rand
+pub fn fenster(id: &'static str) -> Modal { Modal::new(Id::unique(id)) }
 pub fn eintraege(n: usize) -> String { if n == 1 { "1 Eintrag".into() } else { format!("{n} Einträge") } }
 pub fn zeile(ui: &mut Ui, n: &str, w: impl Into<String>) {
     let w = w.into();

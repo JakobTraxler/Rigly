@@ -367,7 +367,7 @@ impl App {
     fn dialog(&mut self, ctx: &Context) {
         let Some(f) = self.g.frage.take() else { return };
         let mut wahl = None;
-        Modal::new(Id::unique("frage")).show(ctx, |ui| {
+        fenster("frage").frame(rahmen(ctx)).show(ctx, |ui| {
             ui.set_width(470.0);
             ui.label(fett(&f.titel, 18.0));
             ui.add_space(4.0);

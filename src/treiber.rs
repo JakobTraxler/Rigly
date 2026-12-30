@@ -186,7 +186,7 @@ impl Ansicht {
         let Some((x, mut von, mut weg)) = self.ersetzen.take() else { return };
         let art = gruppe(x.klasse.as_deref().unwrap_or(""));
         let (mut zu, mut los) = (false, false);
-        Modal::new(Id::unique("ersetzen")).show(ui.ctx(), |ui| {
+        fenster("ersetzen").frame(rahmen(ui.ctx())).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.label(fett(format!("Treiber für {} ersetzen", x.name()), 18.0));
             ui.add_space(4.0);
