@@ -15,6 +15,7 @@ const HOST: &str = "speed.cloudflare.com";
 /// gleichzeitige Übertragungen, damit auch schnelle Leitungen ausgelastet sind
 const FADEN: usize = 6;
 const SEK: f64 = 9.0;
+const VOLL: &str = "Die Messstelle lässt nach mehreren Tests kurz hintereinander keine weiteren zu. Bitte in ein paar Minuten noch einmal versuchen.";
 /// Anlauf, der nicht zählt
 const ANLAUF: f64 = 2.0;
 
@@ -70,17 +71,19 @@ fn curl(arg: &[String]) -> std::process::Command {
 fn phase(hoch: bool, ziel: SocketAddr, icmp: bool, f: &Fortschritt, st: &Arc<Mutex<Stand>>, menge: &AtomicU64) -> Erg<(f64, f64)> {
     let (z, aus, start) = (AtomicU64::new(0), AtomicBool::new(false), Instant::now());
     let fehler: Mutex<Option<String>> = Mutex::new(None);
+    let gesperrt = AtomicBool::new(false);
     let pings: Mutex<Vec<f64>> = Mutex::new(vec![]);
     let kinder: Mutex<Vec<std::process::Child>> = Mutex::new(vec![]);
     let ende = || aus.load(Relaxed) || f.ab();
     let r = std::thread::scope(|s| {
         for _ in 0..FADEN {
             s.spawn(|| while !ende() {
-                const N: u64 = 50_000_000;
+                // Große Stücke: die Messstelle erlaubt nur etwa 30 Abfragen kurz hintereinander, je unter 100 MB
+                const N: u64 = 95_000_000;
                 let r = (|| -> Erg<()> {
                     let mut c = if hoch { curl(&["-X".into(), "POST".into(), "-H".into(), "Content-Type: application/octet-stream".into(), "-H".into(), "Expect:".into(), "-T".into(), "-".into(), "-o".into(), "NUL".into(), format!("https://{HOST}/__up?bytes={N}")]) }
                         // mehrere Stücke hintereinander über dieselbe Verbindung
-                        else { curl(&[format!("https://{HOST}/__down?bytes={N}&r=[1-40]")]) };
+                        else { curl(&["--fail-early".into(), format!("https://{HOST}/__down?bytes={N}&r=[1-9]")]) };
                     let mut k = c.stdin(if hoch { Stdio::piped() } else { Stdio::null() }).stdout(if hoch { Stdio::null() } else { Stdio::piped() }).stderr(Stdio::piped()).spawn().map_err(|e| format!("curl startet nicht: {e}"))?;
                     let (mut ein, mut heraus, mut err) = (k.stdin.take(), k.stdout.take(), k.stderr.take().unwrap());
                     let nr = k.id();
@@ -105,7 +108,7 @@ fn phase(hoch: bool, ziel: SocketAddr, icmp: bool, f: &Fortschritt, st: &Arc<Mut
                     if let Some(i) = v.iter().position(|c| c.id() == nr) { let mut c = v.swap_remove(i); drop(v); if !c.wait().map_err(txt)?.success() && !ende() { return Err(t.trim().to_string()); } }
                     Ok(())
                 })();
-                if let Err(e) = r { if !ende() { *sperre(&fehler) = Some(e); std::thread::sleep(Duration::from_millis(500)); } }
+                if let Err(e) = r { if !ende() { let voll = e.contains("429") || e.contains("403"); *sperre(&fehler) = Some(e); if voll { gesperrt.store(true, Relaxed); return; } std::thread::sleep(Duration::from_millis(500)); } }
             });
         }
         s.spawn(|| while !ende() { if start.elapsed().as_secs_f64() > 1.0 { if let Some(p) = ping(ziel, icmp) { sperre(&pings).push(p); } } std::thread::sleep(Duration::from_millis(120)); });
@@ -115,7 +118,12 @@ fn phase(hoch: bool, ziel: SocketAddr, icmp: bool, f: &Fortschritt, st: &Arc<Mut
             std::thread::sleep(Duration::from_millis(100));
             let (t, n) = (start.elapsed().as_secs_f64(), z.load(Relaxed));
             if f.ab() { break Err("Abgebrochen.".to_string()); }
-            if t > 6.0 && n == 0 { break Err(match sperre(&fehler).clone() { Some(e) if e.contains("429") || e.contains("403") => "Die Messstelle lässt gerade keine weiteren Tests zu. Bitte später noch einmal versuchen.".into(), Some(e) => format!("Die Messstelle antwortet nicht. {e}"), None => "Die Messstelle antwortet nicht. Bist du mit dem Internet verbunden?".into() }); }
+            // nicht weiter anklopfen; was bis dahin gemessen ist, zählt, wenn es lang genug war
+            if gesperrt.load(Relaxed) {
+                if let Some((t0, n0)) = ab { if t - t0 > 2.0 { break Ok((n - n0) as f64 * 8e-6 / (t - t0)); } }
+                break Err(VOLL.into());
+            }
+            if t > 6.0 && n == 0 { break Err(match sperre(&fehler).clone() { Some(e) => format!("Die Messstelle antwortet nicht. {e}"), None => "Die Messstelle antwortet nicht. Bist du mit dem Internet verbunden?".into() }); }
             proben.push_back((t, n));
             while proben.len() > 8 { proben.pop_front(); }
             let (a, b) = (proben[0], (t, n));
