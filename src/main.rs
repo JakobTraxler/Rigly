@@ -3,6 +3,7 @@ mod assistent;
 mod aufraeumen;
 #[cfg(feature = "demo")]
 mod demo;
+mod frost;
 mod gpu;
 mod hw;
 mod icons;
@@ -14,6 +15,7 @@ mod platten;
 mod programme;
 mod reg;
 mod s_live;
+mod speed;
 mod start;
 mod strom;
 mod selbst;
@@ -59,10 +61,12 @@ pub struct Optionen {
     pub limit_gpu: f32,
     /// Programme, die bei der Update-Suche ausgeblendet sind (Kennung, Name)
     pub ausgeblendet: Vec<(String, String)>,
+    /// Strg + Umschalt + J friert den Bildschirm für den Jagdmodus ein
+    pub jagdtaste: bool,
 }
 impl Default for Optionen {
     fn default() -> Self {
-        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard(), limit_gpu: 87.0, ausgeblendet: vec![] }
+        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard(), limit_gpu: 87.0, ausgeblendet: vec![], jagdtaste: true }
     }
 }
 impl Optionen {
@@ -77,6 +81,7 @@ impl Optionen {
 }
 /// Was alle Seiten brauchen
 pub struct Gemeinsam {
+    pub frost: std::sync::Arc<frost::Frost>,
     pub live: live::Live,
     pub kon: Konsole,
     pub kon_offen: bool,
@@ -127,6 +132,7 @@ struct App {
     neu_von_hand: bool,
     jagd: Option<jagd::Jagd>,
     jagd_aus: Option<Job<()>>,
+    frost_zeit: f64,
     ohne: Option<Job<()>>,
     ohne_an: bool,
     bilder: u32,
@@ -141,9 +147,9 @@ impl App {
         #[allow(unused_mut)]
         let mut a = Self {
             seite: Uebersicht,
-            g: Gemeinsam { live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, weg: None, zeit: 0.0, lief: false, nach_groesse: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
+            g: Gemeinsam { frost: frost::Frost::start(cc.egui_ctx.clone(), opt.jagdtaste), live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, weg: None, zeit: 0.0, lief: false, nach_groesse: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
             ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(), pl: Default::default(),
-            neu: Default::default(), neu_spaeter: false, neu_von_hand: false, jagd: None, jagd_aus: None, ohne: None, ohne_an: start::an(), bilder: 0,
+            neu: Default::default(), neu_spaeter: false, neu_von_hand: false, jagd: None, jagd_aus: None, frost_zeit: -9.0, ohne: None, ohne_an: start::an(), bilder: 0,
             #[cfg(feature = "demo")]
             foto: Default::default(),
         };
@@ -242,6 +248,13 @@ impl App {
         });
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.label(fett("Jagdmodus", 16.0));
+            if ui.checkbox(&mut self.g.opt.jagdtaste, "Bildschirm mit Strg + Umschalt + J einfrieren").changed() { neu = true; self.g.frost.kuerzel(self.g.opt.jagdtaste); }
+            leise(ui, "Klick danach das Programm an, das du suchst, auch wenn sein Fenster inzwischen zu ist. Rigly muss dafür laufen, minimiert reicht. Andere Programme reagieren dann nicht mehr auf diese Tasten, zum Beispiel Chrome, das damit sonst seine Entwicklertools öffnet.");
+            if self.g.opt.jagdtaste && self.g.frost.belegt.load(std::sync::atomic::Ordering::Relaxed) { ui.colored_label(MITTEL, "Ein anderes Programm benutzt diese Tasten bereits. Der Knopf „Einfrieren“ im Jagdmodus geht trotzdem."); }
+        });
+        karte(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(fett("Updates", 16.0));
             neu |= ui.checkbox(&mut self.g.opt.updates, "Beim Start nach Updates suchen und sie gleich laden").changed();
             ui.horizontal(|ui| {
@@ -260,7 +273,7 @@ impl App {
                 if ui.button("Registry-Sicherungen öffnen").clicked() { oeffnen(sicherungen()); }
                 if ui.button("Protokoll öffnen").clicked() { log("Protokoll geöffnet"); oeffnen(daten().join("rigly.log")); }
             });
-            leise(ui, "Das Protokoll enthält alles, was Rigly gelöscht oder geändert hat. Rigly sendet nichts ins Internet, nur die Suche nach Updates fragt bei GitHub und Microsoft nach.");
+            leise(ui, "Das Protokoll enthält alles, was Rigly gelöscht oder geändert hat. Von selbst geht Rigly nur für die Suche nach Updates ins Internet und fragt dabei bei GitHub und Microsoft nach. Den Speedtest startest immer du.");
         });
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -277,7 +290,7 @@ impl App {
         macro_rules! v { ($l:expr, $f:expr) => { $l.pruef(); if $l.laeuft() { n += 1; } else if $l.nie() && n < 2 { $l.start($f); n += 1; } } }
         v!(self.pr.liste, |_| Ok(programme::liste()));
         v!(self.up.auto, |_| updates::autostart_laden());
-        v!(self.wi.modus, |_| modus::lesen());
+        v!(self.wi.modus, |_| modus::stand());
         v!(self.wi.hw, |_| windows_seite::hardware_laden());
         v!(self.up.upd, |_| updates::updates_laden());
         v!(self.pr.apps, |_| programme::apps_laden());
@@ -288,11 +301,16 @@ impl App {
         v!(self.wi.pkt, |_| windows_seite::punkte());
         let _ = n;
         self.pr.nachmessen();
+        // Programmnamen für das Standbild; das läuft auch, wenn Rigly minimiert ist
+        if self.g.zeit - self.frost_zeit > 5.0 { self.frost_zeit = self.g.zeit; *sperre(&self.g.frost.listen) = (self.pr.liste.da.clone().unwrap_or_default(), self.pr.apps.da.clone().unwrap_or_default()); }
         self.g.zahl_updates = if self.up.upd.frisch { self.up.upd.da.as_ref().map(|v| v.iter().filter(|u| !updates::versteckt(u, &self.g.opt.ausgeblendet)).count()) } else { None };
     }
     /// Jagdmodus: Rigly ist währenddessen nur eine kleine Leiste. true = nichts anderes zeichnen
     fn jagen(&mut self, ui: &mut Ui) -> bool {
         if self.pr.jagen { self.pr.jagen = false; self.jagd = Some(Default::default()); }
+        let fund = sperre(&self.g.frost.fund).take();
+        if let Some(f) = fund { self.jagd.get_or_insert_with(Default::default).fund(ui.ctx(), f); }
+        self.g.frost.leiste.store(self.jagd.is_some(), std::sync::atomic::Ordering::Relaxed);
         if self.jagd_aus.as_ref().is_some_and(|j| j.fertig().is_some()) { self.jagd_aus = None; self.up.auto.start(|_| updates::autostart_laden()); }
         let Some(j) = &mut self.jagd else { return false };
         let mut prg = self.pr.liste.da.clone().unwrap_or_default();
@@ -303,7 +321,11 @@ impl App {
         use jagd::Tat;
         if matches!(t, Tat::Nichts) { return true; }
         j.zurueck(ui.ctx());
+        let klein = j.wieder_klein();
         self.jagd = None;
+        if matches!(t, Tat::Ende) { if klein { ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)); } return true; }
+        // Das Kürzel geht jederzeit, auch mitten in einer Deinstallation. Die darf nicht verloren gehen.
+        if matches!(t, Tat::Weg(_) | Tat::AppWeg(_)) && (self.pr.ass.is_some() || self.g.kon.laeuft()) { self.g.sag("Es läuft gerade noch eine Deinstallation oder eine andere Aufgabe. Bitte danach noch einmal versuchen.", false); return true; }
         self.seite = Programme;
         match t {
             Tat::Weg(p) => {
@@ -472,6 +494,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.te.stopp();
         self.pl.stopp();
+        self.lv.speed.stopp();
         log("Rigly beendet");
     }
 }

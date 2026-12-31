@@ -56,7 +56,7 @@ pub fn mehr(a: &mut App) {
     a.au.dop.da = Some((vec![Gruppe { groesse: 184_000_000, dateien: vec![d(r"D:\Projekte\Halter\Halter_v3.step"), { let mut x = d(r"D:\Projekte\Alt\Halter_v3 - Kopie.step"); x.1 = true; x }] }, Gruppe { groesse: 42_000_000, dateien: vec![d(r"D:\Projekte\Bilder\Werkstatt.arw"), d(r"D:\Projekte\Sortiert\Werkstatt.arw"), d(r"D:\Projekte\Sortiert\Neu\Werkstatt.arw")] }], 12));
     let h = |g: &str, z: &[(&str, &str)]| Hw { g: g.into(), z: z.iter().map(|x| (x.0.into(), x.1.into())).collect() };
     a.wi.hw.da = Some(vec![h("Windows", &[("Version", "Microsoft Windows 11 Pro 25H2"), ("Build", "26200")]), h("Gerät", &[("Modell", "Beispiel Laptop"), ("BIOS", "1.14, 2026-09-02"), ("Secure Boot", "an")]), h("Prozessor", &[("Modell", "Beispiel-Prozessor"), ("Kerne", "8 Kerne, 16 Threads"), ("Grundtakt", "2600 MHz")]), h("Arbeitsspeicher", &[("Modul 1", "16 GB DDR5, 5600 MT/s"), ("Modul 2", "16 GB DDR5, 5600 MT/s")]), h("Grafik", &[("NVIDIA GeForce RTX 5060 Laptop GPU", "Treiber vom 2026-12-09, 2560 x 1600 @ 165 Hz")])]);
-    a.wi.modus.da = Some(1);
+    a.wi.modus.da = Some(crate::modus::Stand { windows: 1, lenovo: Some(crate::modus::Lenovo { stufe: 2, netz: true }) });
     a.wi.hersteller = Some(("Beispiel Laptop 16".into(), Some("Lenovo Vantage")));
     a.wi.erg.da = Some(vec![]);
     a.g.zahl_updates = Some(4);
@@ -97,6 +97,7 @@ fn ansicht(a: &mut App, n: u8) {
     use crate::{assistent::*, programme::*, reg::*};
     a.pl.demo_zu();
     a.lv.tab = (n > 0) as usize; a.lv.was = (n as usize).saturating_sub(1).min(4);
+    a.lv.speed.demo(n == 1);
     a.up.tab = [0, 2, 1, 0, 0, 0][n.min(5) as usize];
     a.te.demo(n == 1);
     a.pr.tab = (n == 5) as usize;

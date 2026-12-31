@@ -1,5 +1,11 @@
 # Versionen
 
+## 0.5.0
+
+- Speedtest auf der Seite „Netzwerk“: Download, Upload und Ping, auch unter Last und bis zum Router. Frühere Ergebnisse bleiben gespeichert. Der Test startet nie von selbst und misst gegen die nächste Cloudflare-Messstelle
+- Jagdmodus mit Standbild: Strg + Umschalt + J friert den Bildschirm ein, auch wenn Rigly minimiert ist. Danach reicht ein Klick auf das gesuchte Programm, selbst wenn sein Fenster schon wieder zu ist. Das Tastenkürzel lässt sich in den Einstellungen abschalten
+- Lenovo Legion und LOQ: Die drei Leistungsmodi schalten jetzt auch die Lüfterstufe von Lenovo mit um
+
 ## 0.4.0
 
 **Programme**

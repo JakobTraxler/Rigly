@@ -215,8 +215,8 @@ pub struct SeiteWindows {
     pub erg: Laden<Vec<Ereignis>>,
     pub pkt: Laden<Vec<Punkt>>,
     pkt_lief: bool,
-    pub modus: Laden<u8>,
-    modus_job: Option<Job<u8>>,
+    pub modus: Laden<crate::modus::Stand>,
+    modus_job: Option<Job<(crate::modus::Stand, Option<String>)>>,
     pub hersteller: Option<(String, Option<&'static str>)>,
     pub fress: Laden<crate::strom::Fresser>,
     fress_zeit: f64,
@@ -506,18 +506,19 @@ impl SeiteWindows {
     }
     fn modus_karte(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         self.modus.pruef();
-        if self.modus.nie() { self.modus.start(|_| crate::modus::lesen()); }
+        if self.modus.nie() { self.modus.start(|_| crate::modus::stand()); }
         if let Some(r) = self.modus_job.as_ref().and_then(|j| j.fertig()) {
             self.modus_job = None;
-            match r { Ok(m) => self.modus.da = Some(m), Err(e) => { g.sag(e, false); self.modus.start(|_| crate::modus::lesen()); } }
+            match r { Ok((s, h)) => { self.modus.da = Some(s); if let Some(h) = h { g.sag(h, false); } } Err(e) => { g.sag(e, false); self.modus.start(|_| crate::modus::stand()); } }
         }
-        let ist = self.modus.da;
+        let ist = self.modus.da.map(|s| s.windows);
+        let len = self.modus.da.and_then(|s| s.lenovo);
         let mut neu = None;
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| { ui.label(fett("Leistung", 16.0)); if self.modus_job.is_some() || self.modus.laeuft() { ui.spinner(); } });
             let b = spaltenbreite(ui, 3);
-            ui.horizontal(|ui| for (i, (s, t, u, w)) in [(Sym::Blatt, "Energie sparen", "Leise und kühl, der Akku hält am längsten.", "Gut für unterwegs"), (Sym::Waage, "Ausbalanciert", "Schnell, wenn es nötig ist, sonst sparsam.", "Gut für jeden Tag"), (Sym::Blitz, "Volle Leistung", "Der Laptop gibt alles, der Lüfter wird lauter.", "Am besten am Netzteil")].into_iter().enumerate() {
+            ui.horizontal(|ui| for (i, (s, t, u, w)) in [(Sym::Blatt, "Energie sparen", "Leise und kühl, der Akku hält am längsten.", "Gut für unterwegs"), (Sym::Waage, "Ausbalanciert", "Schnell, wenn es nötig ist, sonst sparsam.", "Gut für jeden Tag"), (Sym::Blitz, "Volle Leistung", "Gibt alles, der Lüfter wird lauter.", "Am besten am Netzteil")].into_iter().enumerate() {
                 let an = ist == Some(i as u8);
                 let a = wahlkarte(ui, an, None, vec2(b, 132.0), |ui| {
                     ui.horizontal(|ui| { let c = akzent(ui); sym_ui(ui, s, 24.0, c); if an { ui.with_layout(Layout::right_to_left(Align::Center), |ui| marke(ui, "aktiv", c)); } });
@@ -525,10 +526,13 @@ impl SeiteWindows {
                     leise(ui, u);
                     ui.label(RichText::new(w).size(12.5));
                 });
-                if a.clicked() && !an && self.modus_job.is_none() { neu = Some(i as u8); }
+                // auch der aktive Modus lässt sich anklicken, wenn Lenovo noch auf einer anderen Stufe steht
+                let anders = len.is_some_and(|l| l.stufe != i as u32 + 1 && (i != 2 || l.netz));
+                if a.clicked() && (!an || anders) && self.modus_job.is_none() { neu = Some(i as u8); }
             });
             let (n, p) = self.hersteller.get_or_insert_with(crate::modus::hersteller).clone();
             leise(ui, match p {
+                Some(_) if len.is_some() => { let l = len.unwrap(); format!("Rigly schaltet Windows und die Lüfterstufe von {n} gemeinsam um. Lenovo steht gerade auf „{}“.{}", crate::modus::stufe_name(l.stufe), if l.netz { "" } else { " Die Stufe „Leistung“ geht nur mit angestecktem Netzteil." }) }
                 Some(p) => format!("Rigly schaltet den Leistungsmodus von Windows. {n} hat zusätzlich eigene Stufen für Lüfter und Höchstleistung. Die stellst du in {p} ein."),
                 None => "Rigly schaltet den Leistungsmodus von Windows.".into(),
             });
@@ -537,7 +541,7 @@ impl SeiteWindows {
                 if ui.button("Windows-Energieeinstellungen").clicked() { oeffnen("ms-settings:powersleep"); }
             });
         });
-        if let Some(m) = neu { self.modus_job = Some(Job::start(move |_| crate::modus::setzen(m))); }
+        if let Some(m) = neu { self.modus_job = Some({ let l = len.is_some(); Job::start(move |_| crate::modus::alles_setzen(m, l)) }); }
     }
 }
 
@@ -647,6 +651,8 @@ mod tests {
     fn echtes_windows() {
         let mut v = crate::tests_hw::echt();
         v.extend(crate::modus::echt());
+        v.extend(crate::speed::echt());
+        v.extend(crate::frost::echt());
         v.extend(crate::platten::echt());
         v.extend(crate::treiber::echt());
         v.extend(crate::jagd::echt());

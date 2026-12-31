@@ -16,6 +16,7 @@ pub struct SeiteLive {
     offen: std::collections::HashSet<u32>,
     verb: Laden<Vec<crate::windows_seite::Verbindung>>,
     netz_suche: String,
+    pub speed: crate::speed::Speed,
     pub tab: usize,
     pub was: usize,
     takt: u64,
@@ -382,7 +383,8 @@ impl SeiteLive {
 
     pub fn netzwerk(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         let d = sperre(&g.live.d).clone();
-        kopf(ui, "Netzwerk", "Datenverkehr und welche Programme gerade verbunden sind.");
+        kopf(ui, "Netzwerk", "Wie schnell deine Leitung ist und wer sie gerade benutzt.");
+        self.speed.zeigen(ui, g);
         let max = d.v.rein.iter().chain(&d.v.raus).copied().fold(10_000.0, f32::max);
         let ak = akzent(ui);
         karte(ui, |ui| {

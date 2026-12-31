@@ -30,6 +30,8 @@ Tests: `cargo test --target x86_64-pc-windows-gnu` (unter Windows oder mit Wine)
 | `src/live.rs`, `src/hw.rs` | laufende Messwerte, Prozesse, SSD, Akku, NVIDIA |
 | `src/programme.rs`, `src/assistent.rs` | Deinstallieren Schritt für Schritt, Reste, Windows-Apps |
 | `src/jagd.rs` | Jagdmodus |
+| `src/frost.rs` | Standbild für den Jagdmodus und Tastenkürzel |
+| `src/speed.rs` | Speedtest |
 | `src/platten.rs` | Datenträgerverwaltung mit Schutzregeln |
 | `src/modus.rs` | Leistungsmodi |
 | `src/updates.rs`, `src/treiber.rs` | winget, Treiber, Autostart |
