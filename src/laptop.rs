@@ -11,9 +11,9 @@ fn ist(h: &str) -> bool { bios("SystemManufacturer").to_lowercase().starts_with(
 /// Befehle an die Firmware-Schnittstelle. Eingabe immer 64 Byte, erstes Byte der Antwort 0 = in Ordnung.
 /// Manche Modelle antworten erst beim zweiten Mal.
 const HUAWEI: &str = "$ErrorActionPreference='Stop';$o=Get-CimInstance -Namespace root/WMI -ClassName OemWMIMethod|Select-Object -First 1;if(!$o){throw 'keine Huawei-Steuerung'};\
-    function H([int[]]$b){$e=New-Object 'byte[]' 64;for($i=0;$i -lt $b.Length;$i++){$e[$i]=[byte]$b[$i]};for($n=0;$n -lt 2;$n++){try{$r=@((Invoke-CimMethod -InputObject $o -MethodName OemWMIfun -Arguments @{u8Input=[byte[]]$e}).u8Output)}catch{return $null};if($r.Count -gt 8 -and $r[0] -eq 0){return ,$r}};return $null};\
+    function Ruf([int[]]$b){$e=New-Object 'byte[]' 64;for($i=0;$i -lt $b.Length;$i++){$e[$i]=[byte]$b[$i]};for($n=0;$n -lt 2;$n++){try{$r=@((Invoke-CimMethod -InputObject $o -MethodName OemWMIfun -Arguments @{u8Input=[byte[]]$e}).u8Output)}catch{return $null};if($r.Count -gt 8 -and $r[0] -eq 0){return ,$r}};return $null};\
     function Z($r,$i){if($null -eq $r){-1}else{[int]$r[$i]}};";
-const HUAWEI_AUS: &str = "$m=H 4,16;$t=H 4,14;$g=H 3,17;$s=H 3,22;$lo=-1;$hi=-1;if($g){$p=@();for($i=$g.Count-1;$i -ge 1;$i--){if($g[$i] -ne 0){$p+=[int]$g[$i];if($p.Count -eq 2){break}}};if($p.Count -eq 2){$hi=$p[0];$lo=$p[1]}elseif($p.Count -eq 1){$hi=$p[0];$lo=0}};\
+const HUAWEI_AUS: &str = "$m=Ruf 4,16;$t=Ruf 4,14;$g=Ruf 3,17;$s=Ruf 3,22;$lo=-1;$hi=-1;if($g){$p=@();for($i=$g.Count-1;$i -ge 1;$i--){if($g[$i] -ne 0){$p+=[int]$g[$i];if($p.Count -eq 2){break}}};if($p.Count -eq 2){$hi=$p[0];$lo=$p[1]}elseif($p.Count -eq 1){$hi=$p[0];$lo=0}};\
     [pscustomobject]@{modus=(Z $m 1);turbo=(Z $t 1);grenze=[bool]$g;von=$lo;bis=$hi;klug=(Z $s 1);klug_von=(Z $s 3);klug_bis=(Z $s 4)}|ConvertTo-Json -Compress";
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
@@ -36,8 +36,8 @@ pub fn huawei() -> Option<Huawei> {
 }
 fn huawei_schritte(h: &Huawei, m: u8) -> String {
     let mut s = String::new();
-    if h.stufen() == 3 { s += &format!("$null=H 4,17,{};Start-Sleep -Milliseconds 300;", soll(m)); }
-    if (0..=1).contains(&h.turbo) { s += &format!("$null=H 4,15,{};Start-Sleep -Milliseconds 300;", (m == 2) as u8); }
+    if h.stufen() == 3 { s += &format!("$null=Ruf 4,17,{};Start-Sleep -Milliseconds 300;", soll(m)); }
+    if (0..=1).contains(&h.turbo) { s += &format!("$null=Ruf 4,15,{};Start-Sleep -Milliseconds 300;", (m == 2) as u8); }
     s
 }
 pub fn huawei_setzen(m: u8) -> Erg<()> {
@@ -68,8 +68,8 @@ pub fn grenze_setzen(g: Grenze) -> Erg<Grenze> {
         Grenze::Frei { bis } => {
             let (lo, hi) = match bis { Some(b) => { let b = b.clamp(50, 95); (b - 10, b) } None => (0, 100) };
             // Zum Abschalten brauchen manche Modelle erst 0/0
-            let vor = if bis.is_none() { "$null=H 3,16,0,0;Start-Sleep -Milliseconds 1000;" } else { "" };
-            let r = ps_json::<Huawei>(&format!("{HUAWEI}{vor}$null=H 3,16,{lo},{hi};Start-Sleep -Milliseconds 500;{HUAWEI_AUS}"))?.into_iter().next().unwrap_or_default();
+            let vor = if bis.is_none() { "$null=Ruf 3,16,0,0;Start-Sleep -Milliseconds 1000;" } else { "" };
+            let r = ps_json::<Huawei>(&format!("{HUAWEI}{vor}$null=Ruf 3,16,{lo},{hi};Start-Sleep -Milliseconds 500;{HUAWEI_AUS}"))?.into_iter().next().unwrap_or_default();
             log(&format!("Ladegrenze Huawei: {lo} bis {hi} gewünscht, danach {r:?}"));
             if bis.is_some() && r.bis != hi as i32 { return Err("Der Laptop hat die Ladegrenze nicht übernommen. Vielleicht steuert der Huawei PC Manager sie gerade.".into()); }
         }
@@ -197,7 +197,7 @@ pub fn echt() -> Vec<(&'static str, Erg<String>)> {
         let a = lauf("")?;
         let b = lauf(&huawei_schritte(&a, 2))?;
         let c = lauf(&huawei_schritte(&a, 0))?;
-        let d = lauf("$null=H 3,16,70,80;")?;
+        let d = lauf("$null=Ruf 3,16,70,80;")?;
         if a.stufen() == 3 && a.name() == "Ausbalanciert" && b.passt(2) && b.turbo == 1 && c.passt(0) && (d.von, d.bis) == (70, 80) && a.klug == -1 { Ok(format!("{a:?} {b:?} {c:?} {d:?}")) } else { Err(format!("{a:?} {b:?} {c:?} {d:?}")) }
     })();
     vec![("Energieregler", r), ("Huawei-Skript (nachgestellt)", h), ("Laptop", Ok(format!("Huawei {:?}, Grenze {:?}, ThinkPad {}, untätig {} s", huawei(), grenze(), thinkpad(), untaetig())))]
@@ -209,7 +209,7 @@ mod tests {
     fn stufen() {
         let h = Huawei { modus: -1, turbo: 0, ..Default::default() };
         assert_eq!((h.stufen(), h.name(), h.passt(1), h.passt(2)), (2, "Ausbalanciert", true, false));
-        assert_eq!(huawei_schritte(&h, 2).matches("H 4,").count(), 1);
+        assert_eq!(huawei_schritte(&h, 2).matches("Ruf 4,").count(), 1);
         assert_eq!(Huawei { modus: -1, turbo: -1, ..Default::default() }.stufen(), 0);
         assert!(Huawei { modus: 2, turbo: 0, ..Default::default() }.passt(0));
     }
