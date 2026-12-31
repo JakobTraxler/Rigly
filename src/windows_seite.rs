@@ -223,35 +223,15 @@ pub struct SeiteWindows {
     pub tw: Option<Vec<bool>>,
 }
 impl SeiteWindows {
-    pub fn hardware(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        kopf(ui, "Geräteinformationen", "Was in diesem Rechner steckt.");
+    pub fn hw_neu(&mut self) { self.hw.start(|_| hardware_laden()); }
+    /// Karten mit den Angaben von Windows zu bestimmten Gruppen
+    pub fn hw_karten(&mut self, ui: &mut Ui, nur: &[&str]) {
         self.hw.pruef();
-        if self.hw.nie() { self.hw.start(|_| hardware_laden()); }
-        ui.horizontal(|ui| {
-            if ui.button("Neu laden").clicked() { self.hw.start(|_| hardware_laden()); }
-            if let Some(v) = &self.hw.da { if ui.button("Alles kopieren").clicked() {
-                ui.ctx().copy_text(v.iter().map(|h| format!("{}\n{}", h.g, h.z.iter().map(|z| format!("  {}: {}", z.0, z.1)).collect::<Vec<_>>().join("\n"))).collect::<Vec<_>>().join("\n\n"));
-                g.sag("Hardware-Liste kopiert.", true);
-            } }
-            if self.hw.laeuft() { ui.spinner(); ui.label("Windows wird befragt …"); }
-        });
+        if self.hw.nie() { self.hw_neu(); }
         if let Some(f) = &self.hw.fehler { fehler(ui, f); }
-        let v = self.hw.da.clone().unwrap_or_default();
-        let akku = sperre(&g.live.d).akku.is_some();
-        ui.columns(2, |c| {
-            // Karten so verteilen, dass beide Spalten etwa gleich lang werden
-            let mut h = [0usize; 2];
-            for x in &v {
-                let i = if h[0] <= h[1] { 0 } else { 1 };
-                h[i] += x.z.len() + 2;
-                karte(&mut c[i], |ui| { ui.set_width(ui.available_width()); ui.horizontal(|ui| {
-                    let b = match x.g.as_str() { "Prozessor" => Some(Bild::Cpu), "Arbeitsspeicher" => Some(Bild::Ram), "Grafik" => Some(Bild::Gpu), "Laufwerke" => Some(Bild::Nvme), "Gerät" => Some(if akku { Bild::Laptop } else { Bild::Mainboard }), _ => None };
-                    let c = akzent(ui);
-                    match b { Some(b) => bild_ui(ui, b, vec2(72.0, 44.0)), None => { let (r, _) = ui.allocate_exact_size(vec2(72.0, 44.0), Sense::hover()); symbol(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(32.0)), match x.g.as_str() { "Windows" => Sym::Fenster, "Ton" => Sym::Ton, _ => Sym::Netz }, c); } }
-                    ui.label(fett(&x.g, 17.0));
-                }); ui.add_space(4.0); for (n, w) in &x.z { zeile(ui, n, w); } });
-            }
-        });
+        for x in self.hw.da.iter().flatten().filter(|x| nur.contains(&x.g.as_str())) {
+            karte(ui, |ui| { ui.set_width(ui.available_width()); ui.label(fett(match x.g.as_str() { "Gerät" => "Rechner", g => g }, 16.0)); for (n, w) in &x.z { zeile(ui, n, w); } });
+        }
     }
     pub fn reparatur(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         kopf(ui, "Reparatur & Abstürze", "Windows reparieren, zurücksetzen und verstehen, warum etwas abgestürzt ist.");
@@ -437,7 +417,6 @@ impl SeiteWindows {
         });
     }
     pub fn energie(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        kopf(ui, "Akku & Energie", "Wie viel Watt hereinkommen, wie viel der Laptop braucht und wie es dem Akku geht.");
         self.modus_karte(ui, g);
         let d = sperre(&g.live.d).clone();
         match &d.akku {
@@ -456,7 +435,7 @@ impl SeiteWindows {
                     });
                     if b.netz && b.verbrauch.is_none() {
                         hinweis(ui, MITTEL, "Die Ladeleistung ist gemessen. Für Verbrauch und Eingangsleistung fehlt Rigly noch die CPU-Leistung, dafür braucht es den Sensortreiber.");
-                        if ui.button("Zum Sensortreiber").clicked() { g.gehe = Some(crate::Seite::Sensoren); }
+                        if ui.button("Zum Sensortreiber").clicked() { g.gehe = Some(crate::Seite::Pc(crate::mess::Teil::Cpu, 0)); }
                     } else if b.netz && !b.gelernt {
                         hinweis(ui, BLAU, "Verbrauch und Eingang sind noch grob geschätzt. Steck den Laptop einmal für etwa 2 Minuten ab, während Rigly läuft: Dann misst Rigly den echten Verbrauch und schätzt am Netzteil deutlich genauer.");
                     } else if b.netz {
@@ -504,15 +483,20 @@ impl SeiteWindows {
         }
         self.fresser(ui, g, &d);
     }
-    fn modus_karte(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
+    /// Läuft auf jeder Seite mit, damit auch die Übersicht umschalten kann
+    pub fn modus_takt(&mut self, g: &mut Gemeinsam) {
         self.modus.pruef();
-        if self.modus.nie() { self.modus.start(|_| crate::modus::stand()); }
         if let Some(r) = self.modus_job.as_ref().and_then(|j| j.fertig()) {
             self.modus_job = None;
             match r { Ok((s, h)) => { self.modus.da = Some(s); if let Some(h) = h { g.sag(h, false); } } Err(e) => { g.sag(e, false); self.modus.start(|_| crate::modus::stand()); } }
         }
+        if self.modus_job.is_none() { if let Some(m) = g.modus_wunsch.take() { let v = self.modus.da; self.modus_job = Some(Job::start(move |_| crate::modus::alles_setzen(m, match v { Some(v) => Some(v), None => crate::modus::stand().ok() }))); } }
+        g.modus = self.modus.da;
+        g.modus_laeuft = self.modus_job.is_some();
+    }
+    fn modus_karte(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         let ist = self.modus.da.map(|s| s.windows);
-        let len = self.modus.da.and_then(|s| s.lenovo);
+        let st = self.modus.da;
         let mut neu = None;
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -526,13 +510,15 @@ impl SeiteWindows {
                     leise(ui, u);
                     ui.label(RichText::new(w).size(12.5));
                 });
-                // auch der aktive Modus lässt sich anklicken, wenn Lenovo noch auf einer anderen Stufe steht
-                let anders = len.is_some_and(|l| l.stufe != i as u32 + 1 && (i != 2 || l.netz));
+                // auch der aktive Modus lässt sich anklicken, wenn der Laptop noch auf einer anderen Stufe steht
+                let anders = st.is_some_and(|s| s.anders(i as u8));
                 if a.clicked() && (!an || anders) && self.modus_job.is_none() { neu = Some(i as u8); }
             });
             let (n, p) = self.hersteller.get_or_insert_with(crate::modus::hersteller).clone();
             leise(ui, match p {
-                Some(_) if len.is_some() => { let l = len.unwrap(); format!("Rigly schaltet Windows und die Lüfterstufe von {n} gemeinsam um. Lenovo steht gerade auf „{}“.{}", crate::modus::stufe_name(l.stufe), if l.netz { "" } else { " Die Stufe „Leistung“ geht nur mit angestecktem Netzteil." }) }
+                _ if st.is_some_and(|s| s.lenovo.is_some()) => { let l = st.unwrap().lenovo.unwrap(); format!("Rigly schaltet Windows und die Lüfterstufe von {n} gemeinsam um. Lenovo steht gerade auf „{}“.{}", crate::modus::stufe_name(l.stufe), if l.netz { "" } else { " Die Stufe „Leistung“ geht nur mit angestecktem Netzteil." }) }
+                _ if st.is_some_and(|s| s.huawei.is_some()) => format!("Rigly schaltet Windows und die Stufe von {n} gemeinsam um. Der Laptop steht gerade auf „{}“.", st.unwrap().huawei.unwrap().name()),
+                _ if crate::laptop::thinkpad() => format!("Bei {n} steuert der Leistungsmodus von Windows auch Lüfter und Wattgrenzen. Wirkt er nicht, ist vielleicht die Automatik an: Fn + T schaltet sie um."),
                 Some(p) => format!("Rigly schaltet den Leistungsmodus von Windows. {n} hat zusätzlich eigene Stufen für Lüfter und Höchstleistung. Die stellst du in {p} ein."),
                 None => "Rigly schaltet den Leistungsmodus von Windows.".into(),
             });
@@ -541,7 +527,7 @@ impl SeiteWindows {
                 if ui.button("Windows-Energieeinstellungen").clicked() { oeffnen("ms-settings:powersleep"); }
             });
         });
-        if let Some(m) = neu { self.modus_job = Some({ let l = len.is_some(); Job::start(move |_| crate::modus::alles_setzen(m, l)) }); }
+        if neu.is_some() { g.modus_wunsch = neu; }
     }
 }
 
@@ -651,6 +637,8 @@ mod tests {
     fn echtes_windows() {
         let mut v = crate::tests_hw::echt();
         v.extend(crate::modus::echt());
+        v.extend(crate::laptop::echt());
+        v.extend(crate::mess::echt());
         v.extend(crate::speed::echt());
         v.extend(crate::frost::echt());
         v.extend(crate::platten::echt());

@@ -100,12 +100,17 @@ fn schritte(ist: u32, soll: u32) -> String {
     weg(ist, soll).iter().map(|s| format!("$null=Invoke-CimMethod -InputObject $o -MethodName SetSmartFanMode -Arguments @{{Data=[uint32]{s}}};Start-Sleep -Milliseconds 600;")).collect()
 }
 #[derive(Clone, Copy)]
-pub struct Stand { pub windows: u8, pub lenovo: Option<Lenovo> }
-pub fn stand() -> Erg<Stand> { Ok(Stand { windows: lesen()?, lenovo: lenovo() }) }
+pub struct Stand { pub windows: u8, pub lenovo: Option<Lenovo>, pub huawei: Option<crate::laptop::Huawei> }
+impl Stand {
+    pub fn eigene(&self) -> bool { self.lenovo.is_some() || self.huawei.is_some() }
+    /// Steht der Laptop noch auf einer anderen Stufe als Windows?
+    pub fn anders(&self, m: u8) -> bool { self.lenovo.is_some_and(|l| l.stufe != m as u32 + 1 && (m != 2 || l.netz)) || self.huawei.is_some_and(|h| !h.passt(m)) }
+}
+pub fn stand() -> Erg<Stand> { Ok(Stand { windows: lesen()?, lenovo: lenovo(), huawei: crate::laptop::huawei().filter(|h| h.stufen() > 0) }) }
 /// Schaltet Windows und, wo vorhanden, die Stufe von Lenovo. Der zweite Wert ist ein Hinweis, wenn nur ein Teil ging.
-pub fn alles_setzen(m: u8, mit_lenovo: bool) -> Erg<(Stand, Option<String>)> {
+pub fn alles_setzen(m: u8, vor: Option<Stand>) -> Erg<(Stand, Option<String>)> {
     // Erst Lenovo: dessen Dienst stellt danach manchmal selbst den Windows-Regler um
-    let l = if mit_lenovo { lenovo_setzen(m as u32 + 1).err() } else { None };
+    let l = match vor { Some(s) if s.lenovo.is_some() => lenovo_setzen(m as u32 + 1).err(), Some(s) if s.huawei.is_some() => crate::laptop::huawei_setzen(m).err(), _ => None };
     setzen(m)?;
     Ok((stand()?, l))
 }

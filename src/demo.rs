@@ -13,6 +13,25 @@ pub fn daten() -> Daten {
         if let Some(a) = &mut d.akku { a.netz = false; a.watt = Some(-40.0); }
         d.usb = vec![("h".into(), "Handy".into(), crate::strom::UsbWatt::Watt(7.0))];
     }
+    use crate::live::Sensor;
+    let se = |t: &str, n: &str, w: f32| Sensor { g: "CPU".into(), a: "Cpu".into(), n: n.into(), t: t.into(), w };
+    d.sensoren = vec![se("Temperature", "CPU Package", 58.0), se("Temperature", "Core Max", 61.0), se("Temperature", "P-Core #1", 57.0), se("Temperature", "P-Core #2", 61.0), se("Temperature", "E-Core #1", 52.0), se("Temperature", "P-Core #1 Distance to TjMax", 43.0), se("Voltage", "CPU Core", 1.082), se("Power", "CPU Package", 28.4), se("Power", "CPU Cores", 21.0), se("Power", "CPU Graphics", 1.2), se("Clock", "P-Core #1", 3910.0), se("Clock", "E-Core #1", 2700.0)];
+    d.kern_schnell = (0..16).map(|i| i < 8).collect();
+    d.kern_mhz = (0..16).map(|i| if i < 8 { 3900 } else { 2700 }).collect();
+    d.limit = Some(100.0);
+    d.luefter = vec![2400.0, 2300.0];
+    d.ram = crate::mess::RamLage { da: true, standby: 9_800 << 20, leer: 6_100 << 20, geaendert: 420 << 20, zugesagt: 19_000 << 20, zusage_max: 40_000 << 20, kern_fest: 900 << 20, kern_lose: 1200 << 20, seiten: 12.0, datei: Some(3.0) };
+    d.platten = vec![crate::mess::Tempo { nr: 0, lesen: 84e6, schreiben: 12e6, aktiv: 9.0, antwort: 0.2 }];
+    d.ssds[0].mehr = vec![("Firmware".into(), "4B2QJXD7".into()), ("Reservespeicher".into(), "100 % übrig (Grenze 10 %)".into()), ("Hart ausgeschaltet".into(), "14-mal".into())];
+    d.v.lesen = d.v.io.iter().map(|x| x * 2.0).collect();
+    d.v.schreiben = d.v.io.iter().rev().map(|x| x * 0.5).collect();
+    d.gpus[1].einheiten = vec![("3D".into(), 34.0), ("Video abspielen".into(), 6.0)];
+    d.gpus[1].info = [("NVIDIA-Treiber", "610.47"), ("Höchster Takt", "3090 MHz"), ("Anbindung höchstens", "PCIe 5.0 x8"), ("Wattgrenze", "100 W"), ("Bremst ab", "87 °C"), ("Grafik-BIOS", "98.06.1F.00")].iter().map(|x| (x.0.into(), x.1.into())).collect();
+    d.gpus[0].gemeinsam = Some(900 << 20);
+    let mut w = vec![];
+    for i in 0..60 { let mut x = d.clone(); x.cpu = d.v.cpu[i + 60]; for s in &mut x.sensoren { s.w *= 0.82 + 0.3 * ((i as f32 * 0.31).sin() * 0.5 + 0.5); } crate::mess::eintragen(&mut w, crate::mess::sammeln(&x)); }
+    crate::mess::eintragen(&mut w, crate::mess::sammeln(&d));
+    d.werte = std::sync::Arc::new(w);
     d
 }
 fn daten_roh() -> Daten {
@@ -30,7 +49,7 @@ fn daten_roh() -> Daten {
         prozesse: vec![p(8120, "Bambu Studio.exe", "Halter_v3 – BambuStudio", 0.0, 1480, 0, 0.0, true), p(5216, "chrome.exe", "Onshape – Google Chrome", 7.8, 1920, 420_000, 18.0, false), Proz { eltern: 5216, ..p(5300, "chrome.exe", "", 1.1, 640, 0, 2.0, false) }, Proz { eltern: 5216, ..p(5340, "chrome.exe", "", 0.4, 310, 0, 0.0, false) }, p(9004, "Chiply.exe", "Chiply", 4.1, 310, 0, 9.0, false),
             p(3320, "Lightroom.exe", "Lightroom", 6.2, 3260, 18_400_000, 12.0, false), p(1520, "dwm.exe", "", 1.6, 190, 0, 6.0, false), p(7012, "Quittly.exe", "Quittly", 0.3, 240, 0, 0.0, false), p(2210, "explorer.exe", "Downloads", 0.5, 260, 90_000, 1.0, false),
             p(6400, "OneDrive.exe", "", 0.9, 180, 1_200_000, 0.0, false), p(1100, "svchost.exe", "", 0.4, 95, 12_000, 0.0, false), p(1188, "svchost.exe", "", 0.1, 48, 0, 0.0, false), p(4410, "Discord.exe", "Discord", 1.2, 520, 30_000, 2.0, false), p(4, "System", "", 0.7, 4, 240_000, 0.0, false), p(1890, "MsMpEng.exe", "", 0.8, 310, 600_000, 0.0, false), p(7740, "Spotify.exe", "Spotify", 0.6, 380, 0, 1.0, false), p(5588, "Pickly.exe", "Pickly", 0.2, 210, 0, 0.0, false)],
-        v: Verlauf { cpu: w(120, 24.0, 16.0, 0.0), io: w(120, 2.4e7, 1.8e7, 0.7), prog_watt: w(120, 24.0, 9.0, 1.7), ram: w(120, 45.0, 2.0, 1.0), cpu_temp: w(120, 57.0, 5.0, 0.5), gpus: vec![(w(120, 14.0, 9.0, 1.0), Default::default()), (w(120, 32.0, 14.0, 2.0), w(120, 50.0, 3.0, 2.4))], rein: w(120, 1_800_000.0, 1_400_000.0, 1.0), raus: w(120, 300_000.0, 200_000.0, 3.0), laden: w(120, 38.0, 1.0, 1.2), verbrauch: w(120, 46.0, 9.0, 0.3), eingang: w(120, 84.0, 9.5, 0.3) },
+        v: Verlauf { lesen: Default::default(), schreiben: Default::default(), cpu: w(120, 24.0, 16.0, 0.0), io: w(120, 2.4e7, 1.8e7, 0.7), prog_watt: w(120, 24.0, 9.0, 1.7), ram: w(120, 45.0, 2.0, 1.0), cpu_temp: w(120, 57.0, 5.0, 0.5), gpus: vec![(w(120, 14.0, 9.0, 1.0), Default::default()), (w(120, 32.0, 14.0, 2.0), w(120, 50.0, 3.0, 2.4))], rein: w(120, 1_800_000.0, 1_400_000.0, 1.0), raus: w(120, 300_000.0, 200_000.0, 3.0), laden: w(120, 38.0, 1.0, 1.2), verbrauch: w(120, 46.0, 9.0, 0.3), eingang: w(120, 84.0, 9.5, 0.3) },
         ..Default::default()
     }
 }
@@ -56,7 +75,8 @@ pub fn mehr(a: &mut App) {
     a.au.dop.da = Some((vec![Gruppe { groesse: 184_000_000, dateien: vec![d(r"D:\Projekte\Halter\Halter_v3.step"), { let mut x = d(r"D:\Projekte\Alt\Halter_v3 - Kopie.step"); x.1 = true; x }] }, Gruppe { groesse: 42_000_000, dateien: vec![d(r"D:\Projekte\Bilder\Werkstatt.arw"), d(r"D:\Projekte\Sortiert\Werkstatt.arw"), d(r"D:\Projekte\Sortiert\Neu\Werkstatt.arw")] }], 12));
     let h = |g: &str, z: &[(&str, &str)]| Hw { g: g.into(), z: z.iter().map(|x| (x.0.into(), x.1.into())).collect() };
     a.wi.hw.da = Some(vec![h("Windows", &[("Version", "Microsoft Windows 11 Pro 25H2"), ("Build", "26200")]), h("Gerät", &[("Modell", "Beispiel Laptop"), ("BIOS", "1.14, 2026-09-02"), ("Secure Boot", "an")]), h("Prozessor", &[("Modell", "Beispiel-Prozessor"), ("Kerne", "8 Kerne, 16 Threads"), ("Grundtakt", "2600 MHz")]), h("Arbeitsspeicher", &[("Modul 1", "16 GB DDR5, 5600 MT/s"), ("Modul 2", "16 GB DDR5, 5600 MT/s")]), h("Grafik", &[("NVIDIA GeForce RTX 5060 Laptop GPU", "Treiber vom 2026-12-09, 2560 x 1600 @ 165 Hz")])]);
-    a.wi.modus.da = Some(crate::modus::Stand { windows: 1, lenovo: Some(crate::modus::Lenovo { stufe: 2, netz: true }) });
+    a.wi.modus.da = Some(crate::modus::Stand { windows: 1, lenovo: Some(crate::modus::Lenovo { stufe: 2, netz: true }), huawei: None });
+    a.pc_demo();
     a.wi.hersteller = Some(("Beispiel Laptop 16".into(), Some("Lenovo Vantage")));
     a.wi.erg.da = Some(vec![]);
     a.g.zahl_updates = Some(4);
@@ -103,7 +123,7 @@ fn ansicht(a: &mut App, n: u8) {
     a.pr.tab = (n == 5) as usize;
     a.au.ansicht = [0, 1, 0, 2, 3, 0][n.min(5) as usize];
     a.au.liste = n == 2;
-    if n == 1 && a.seite == Platten { a.pl.demo_dialog(); }
+    if n == 1 && matches!(a.seite, Pc(crate::mess::Teil::Platten, 6)) { a.pl.demo_dialog(); }
     if (1..5).contains(&n) && a.pr.ass.is_none() {
         let p = a.pr.liste.da.as_ref().unwrap().iter().find(|p| p.name == "Spotify").unwrap().clone();
         let r = |w, pf: &str, wert: Option<&str>, s, z| Rest { was: Was::Reg(Ziel { w, pfad: pf.into(), wert: wert.map(|x| x.into()) }), sicher: s, an: s, groesse: 0, zahl: z, grund: "Name passt zum Programm".into() };
@@ -121,7 +141,9 @@ pub struct Foto { n: usize, warte: usize, fertig: bool, bild: std::sync::Arc<std
 pub fn foto(a: &mut App, ctx: &Context) {
     let Ok(ziel) = std::env::var("RIGLY_SHOT") else { return };
     if ziel.is_empty() || a.foto.fertig { return }
-    let alle: Vec<(Seite, &str)> = MENUE.iter().flat_map(|g| g.1.iter().map(|x| (x.0, x.3))).chain([(Einstellungen, "einstellungen")]).collect();
+    let mut alle: Vec<(Seite, String)> = MENUE.iter().flat_map(|g| g.1.iter().map(|x| (x.0, x.3.to_string()))).chain([(Einstellungen, "einstellungen".to_string())]).collect();
+    for (t, n) in crate::pc::TEILE.iter().skip(1) { let r = crate::pc::reiter_von(*t); for k in if r.is_empty() { vec![0] } else { r.iter().map(|x| x.0).collect() } { alle.push((Pc(*t, k), format!("pc_{}_{k}", n.split(' ').next().unwrap().to_lowercase()))); } }
+    if let Ok(f) = std::env::var("RIGLY_NUR") { if !f.is_empty() { alle.retain(|x| x.1.contains(&f)); } }
     ctx.request_repaint();
     let bild = sperre(&a.foto.bild).take();
     if let Some(b) = bild {

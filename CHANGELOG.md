@@ -1,5 +1,28 @@
 # Versionen
 
+## 0.6.0
+
+**Mein PC**
+- Neue Seite „Mein PC“: jedes Bauteil als Kachel mit eigener Seite für CPU, GPU, RAM, Strom & Akku, Festplatten, Display und Mainboard. Sensoren, Akku, Tests, Geräteinformationen und Datenträgerverwaltung stecken jetzt hier
+- „Alle Werte“ zeigt jeden Messwert mit niedrigstem, höchstem und mittlerem Wert. Ein Klick zeigt den Verlauf, alles lässt sich als Datei speichern
+- Arbeitsspeicher aufgeteilt in belegt, Standby und leer, auf Wunsch mit „Standby leeren“
+- Display: Bildrate, HDR, Anschluss und ein Test auf Pixelfehler. Rigly meldet, wenn der Bildschirm mehr Hertz könnte
+- USB-Geräte und Geräte mit Problemen auf einen Blick
+
+**Strom & Akku**
+- Energiemodi vergleichen: misst alle drei Modi nacheinander und sagt klar, was sie bringen
+- Ladegrenze bei Lenovo Legion und LOQ und bei Huawei, dazu eine Erinnerung zum An- und Abstecken
+- Regler für Bildschirm, Energiesparen und Deckel. Der PC kann sich nach einer Zeit ohne Nutzung selbst herunterfahren und wartet dabei auf Downloads, Videos und Kopiervorgänge
+- Der Energiemodus kann beim An- und Abstecken von selbst wechseln
+- Huawei MateBook: Der Leistungsmodus schaltet auch die Stufe von Huawei um
+
+**Übersicht**
+- Neue Kacheln: kleiner Taskmanager mit Beenden, Energiemodus, Schnellknöpfe, CPU und GPU zusammen, Datenträger-Tempo, Lüfter
+
+**Sonstiges**
+- Doppelte Dateien: alle auswählen, Strg + A, Umschalt + Klick und Suche. Ein Exemplar bleibt immer übrig
+- Gegen flackernde Fenster: Laptops nur mit Intel-Grafik zeichnen jetzt über OpenGL. In den Einstellungen umstellbar
+
 ## 0.5.0
 
 - Speedtest auf der Seite „Netzwerk“: Download, Upload und Ping, auch unter Last und bis zum Router. Frühere Ergebnisse bleiben gespeichert. Der Test startet nie von selbst und misst gegen die nächste Cloudflare-Messstelle

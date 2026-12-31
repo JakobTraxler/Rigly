@@ -1,5 +1,6 @@
 //! Übersicht aus Kacheln, die man ein- und ausblenden, verschieben und in der Breite ändern kann.
 use crate::live::*;
+use crate::mess::Teil;
 use crate::s_live::{befund, dauer, grad, rate, Punkt};
 use crate::ui::*;
 use crate::util::*;
@@ -11,10 +12,17 @@ use std::collections::HashMap;
 pub struct Kachel { pub id: String, pub breite: u8 }
 /// Kennung, Titel, Breite in Zwölfteln, von Anfang an sichtbar, führt zu
 const ALLE: &[(&str, &str, u8, bool, Seite)] = &[
-    ("cpu", "Prozessor", 4, true, Seite::Prozesse), ("ram", "Arbeitsspeicher", 4, true, Seite::Prozesse), ("strom", "Akku & Strom", 4, true, Seite::Energie),
-    ("gpu0", "Grafik 1", 4, true, Seite::Sensoren), ("gpu1", "Grafik 2", 4, true, Seite::Sensoren), ("netz", "Netzwerk", 4, true, Seite::Netzwerk),
-    ("auffaellig", "Was fällt auf?", 12, true, Seite::Uebersicht), ("laufwerke", "Laufwerke", 6, true, Seite::Speicher), ("zustand", "Zustand", 6, true, Seite::Sensoren),
-    ("verbraucher", "Größte Verbraucher", 6, false, Seite::Prozesse), ("temperaturen", "Temperaturen", 6, false, Seite::Sensoren), ("updates", "Updates", 6, false, Seite::Updates)];
+    ("aktionen", "Schnell erledigen", 12, true, Seite::Uebersicht),
+    ("cpu", "Prozessor", 4, true, Seite::Pc(Teil::Cpu, 0)), ("ram", "Arbeitsspeicher", 4, true, Seite::Pc(Teil::Ram, 0)), ("strom", "Akku & Strom", 4, true, Seite::Pc(Teil::Strom, 0)),
+    ("gpu0", "Grafik 1", 4, true, Seite::Pc(Teil::Gpu, 0)), ("gpu1", "Grafik 2", 4, true, Seite::Pc(Teil::Gpu, 0)), ("netz", "Netzwerk", 4, true, Seite::Netzwerk),
+    ("tasks", "Taskmanager", 8, true, Seite::Prozesse), ("modus", "Energiemodus", 4, true, Seite::Pc(Teil::Strom, 0)),
+    ("auffaellig", "Was fällt auf?", 12, true, Seite::Uebersicht), ("laufwerke", "Laufwerke", 6, true, Seite::Pc(Teil::Platten, 0)), ("zustand", "Zustand", 6, true, Seite::Pc(Teil::Platten, 0)),
+    ("leistung", "CPU und GPU zusammen", 8, false, Seite::Pc(Teil::Alle, 0)), ("plattentempo", "Datenträger-Tempo", 4, false, Seite::Pc(Teil::Platten, 0)), ("luefter", "Lüfter", 4, false, Seite::Pc(Teil::Board, 0)),
+    ("verbraucher", "Größte Verbraucher", 6, false, Seite::Prozesse), ("temperaturen", "Temperaturen", 6, false, Seite::Pc(Teil::Alle, 0)), ("updates", "Updates", 6, false, Seite::Updates)];
+/// Kacheln, die es vor 0.6.0 nicht gab, einmal in eine schon vorhandene Übersicht legen
+pub fn neue(v: &mut Vec<Kachel>) {
+    for (id, b, ganz_vorn) in [("aktionen", 12, true), ("tasks", 8, false), ("modus", 4, false)] { if !v.iter().any(|k| k.id == id) { let k = Kachel { id: id.into(), breite: b }; if ganz_vorn { v.insert(0, k); } else { v.push(k); } } }
+}
 pub fn standard() -> Vec<Kachel> {
     ALLE.iter().filter(|a| a.3).map(|a| Kachel { id: a.0.into(), breite: a.2 }).collect()
 }
@@ -204,6 +212,96 @@ fn inhalt(ui: &mut Ui, id: &str, g: &mut Gemeinsam, d: &Daten) {
             rechts(ui, "Gesendet", |ui| { ui.label(fett(rate(s), 14.0).color(GUT)); });
             let max = d.v.rein.iter().chain(&d.v.raus).copied().fold(10_000.0, f32::max);
             kurve(ui, &[(&d.v.rein, ak), (&d.v.raus, GUT)], max, vec2(ui.available_width(), 54.0));
+        }
+        "aktionen" => {
+            use crate::Aktion::*;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (s, t, a) in [(Sym::Update, "Updates suchen", Updates), (Sym::Chip, "Treiber suchen", Treiber), (Sym::Muell, "Speicher aufräumen", Aufraeumen), (Sym::Netz, "Speedtest", Speedtest), (Sym::Ziel, "Jagdmodus", Jagd), (Sym::Test, "Alles testen", Testen)] {
+                    let b = ui.painter().layout_no_wrap(t.into(), FontId::proportional(14.0), Color32::WHITE).size().x + 58.0;
+                    let (r, k) = ui.allocate_exact_size(vec2(b, 40.0), Sense::click());
+                    let v = ui.style().interact(&k).clone();
+                    ui.painter().rect(r, 8.0, v.weak_bg_fill, v.bg_stroke, StrokeKind::Inside);
+                    symbol(ui.painter(), Rect::from_center_size(r.left_center() + vec2(22.0, 0.0), Vec2::splat(18.0)), s, ak);
+                    ui.painter().text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, t, FontId::proportional(14.0), ui.visuals().override_text_color.unwrap());
+                    k.widget_info(|| WidgetInfo::labeled(Role::Button, true, t));
+                    if k.on_hover_cursor(CursorIcon::PointingHand).clicked() { g.aktion = Some(a); }
+                }
+            });
+        }
+        "tasks" => {
+            let sid = Id::unique("tasks_sort");
+            let mut sort = ui.data(|x| x.get_temp::<u8>(sid)).unwrap_or(0);
+            ui.horizontal(|ui| {
+                ui.label(fett("Taskmanager", 15.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| for (i, t) in [(2u8, "Strom"), (1, "RAM"), (0, "CPU")] { if ui.add(Button::selectable(sort == i, t).small()).clicked() { sort = i; } });
+            });
+            ui.data_mut(|x| x.insert_temp(sid, sort));
+            let mut z = gruppieren(&d.prozesse, &windir().to_string_lossy());
+            let w = |x: &Zeile| match sort { 0 => x.cpu, 1 => x.ram as f32, _ => x.watt.unwrap_or(0.0) };
+            // hängende Programme immer zuerst
+            z.sort_by(|a, b| b.haupt.haengt.cmp(&a.haupt.haengt).then(w(b).total_cmp(&w(a))));
+            let kid = Id::unique("tasks_weg");
+            let sicher = ui.data(|x| x.get_temp::<(u32, f64)>(kid)).filter(|x| g.zeit - x.1 < 4.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for x in z.iter().filter(|x| x.art != Art::Windows).take(6) {
+                ui.horizontal(|ui| {
+                    g.sym.zeigen(ui, &x.haupt.exe.as_ref().map(|e| e.display().to_string()).unwrap_or_default(), &x.haupt.name, 18.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let fragt = sicher.is_some_and(|s| s.0 == x.haupt.pid);
+                        let k = ui.allocate_ui_with_layout(vec2(82.0, 24.0), Layout::right_to_left(Align::Center), |ui| { ui.set_min_width(82.0); if fragt { rot(ui, true, "Sicher?") } else { ui.add_enabled(!kritisch(&x.haupt), Button::new("Beenden").small()) } }).inner.on_hover_text("Ungespeichertes geht verloren");
+                        if k.clicked() {
+                            if fragt { ui.data_mut(|m| m.remove::<(u32, f64)>(kid)); match beenden(&x.teile) { Ok(n) => g.sag(format!("{} beendet{}.", x.haupt.name, if n > 1 { format!(" ({n} Prozesse)") } else { String::new() }), true), Err(e) => g.sag(e, false) } }
+                            else { ui.data_mut(|m| m.insert_temp(kid, (x.haupt.pid, g.zeit))); }
+                        }
+                        for (t, b) in [(x.watt.map(|w| format!("{} W", zahl(w as f64, 1))).unwrap_or_default(), 56.0), (gib(x.ram), 64.0), (format!("{} %", zahl(x.cpu as f64, 1)), 58.0)] { ui.allocate_ui_with_layout(vec2(b, 20.0), Layout::right_to_left(Align::Center), |ui| { ui.set_min_width(b); ui.label(RichText::new(t).size(13.0)); }); }
+                        if x.haupt.haengt { marke(ui, "hängt", SCHLECHT); }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(x.haupt.name.trim_end_matches(".exe")).truncate()));
+                    });
+                });
+            }
+        }
+        "modus" => {
+            ui.horizontal(|ui| { ui.label(fett("Energiemodus", 15.0)); if g.modus_laeuft { ui.spinner(); } });
+            let ist = g.modus.map(|m| m.windows);
+            for (i, (s, t)) in [(Sym::Blatt, "Energie sparen"), (Sym::Waage, "Ausbalanciert"), (Sym::Blitz, "Volle Leistung")].iter().enumerate() {
+                let an = ist == Some(i as u8);
+                let (r, k) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                let v = ui.visuals();
+                let (bg, st) = if an { (v.selection.bg_fill, Stroke::new(1.5, ak)) } else if k.hovered() { (v.widgets.hovered.weak_bg_fill, Stroke::NONE) } else { (v.widgets.inactive.weak_bg_fill, Stroke::NONE) };
+                ui.painter().rect(r, 8.0, bg, st, StrokeKind::Inside);
+                symbol(ui.painter(), Rect::from_center_size(r.left_center() + vec2(22.0, 0.0), Vec2::splat(18.0)), *s, ak);
+                ui.painter().text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, *t, FontId::new(14.0, if an { FontFamily::Name("fett".into()) } else { FontFamily::Proportional }), v.override_text_color.unwrap());
+                k.widget_info(|| WidgetInfo::selected(Role::Button, true, an, *t));
+                if k.on_hover_cursor(CursorIcon::PointingHand).clicked() && !g.modus_laeuft && (!an || g.modus.is_some_and(|m| m.anders(i as u8))) { g.modus_wunsch = Some(i as u8); }
+            }
+        }
+        "leistung" => {
+            let gi = d.gpus.iter().position(|x| x.nvidia).unwrap_or(0);
+            let leer = Default::default();
+            let gv = d.v.gpus.get(gi).map(|x| &x.0).unwrap_or(&leer);
+            ui.horizontal(|ui| {
+                ui.label(fett("CPU und GPU", 15.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(x) = d.gpus.get(gi) { ui.label(fett(format!("GPU {:.0} %{}{}", x.last, x.temp.map(|t| format!(", {t:.0} °C")).unwrap_or_default(), x.watt.map(|w| format!(", {w:.0} W")).unwrap_or_default()), 13.5).color(GUT)); ui.add_space(10.0); }
+                    ui.label(fett(format!("CPU {:.0} %{}{}", d.cpu, d.cpu_temp.map(|t| format!(", {t:.0} °C")).unwrap_or_default(), d.cpu_watt.map(|w| format!(", {w:.0} W")).unwrap_or_default()), 13.5).color(ak));
+                });
+            });
+            kurve(ui, &[(&d.v.cpu, ak), (gv, GUT)], 100.0, vec2(ui.available_width(), 100.0));
+        }
+        "plattentempo" => {
+            let (l, s) = d.platten.iter().fold((0.0, 0.0), |a, p| (a.0 + p.lesen, a.1 + p.schreiben));
+            ui.label(fett("Datenträger-Tempo", 15.0));
+            rechts(ui, "Lesen", |ui| { ui.label(fett(rate(l), 14.0).color(ak)); });
+            rechts(ui, "Schreiben", |ui| { ui.label(fett(rate(s), 14.0).color(BLAU)); });
+            let max = d.v.lesen.iter().chain(&d.v.schreiben).copied().fold(5e6, f32::max);
+            kurve(ui, &[(&d.v.lesen, ak), (&d.v.schreiben, BLAU)], max, vec2(ui.available_width(), 54.0));
+        }
+        "luefter" => {
+            ui.label(fett("Lüfter", 15.0));
+            let v: Vec<_> = d.werte.iter().filter(|s| s.w.gruppe.ends_with("Lüfter") && s.w.w > 0.0).collect();
+            if v.is_empty() { leise(ui, "Dieser Rechner meldet keine Lüfterdrehzahl."); }
+            for s in v.iter().take(4) { rechts(ui, &s.w.name, |ui| { ui.label(fett(s.text(s.w.w), 14.0)); }); }
         }
         "auffaellig" => {
             ui.label(fett("Was fällt auf?", 16.0));

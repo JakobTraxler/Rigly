@@ -206,6 +206,8 @@ pub struct SeiteUpdates {
     lief: bool,
 }
 impl SeiteUpdates {
+    pub fn neu_suchen(&mut self) { self.upd.start(|_| updates_laden()); }
+    pub fn treiber_suchen(&mut self) { self.trb.start(|_| treiber_laden()); }
     pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         kopf(ui, "Updates & Treiber", "Neue Versionen für deine Programme und Treiber aus Windows Update.");
         reiter(ui, &mut self.tab, &[(0, "Programme"), (1, "Treiber-Updates"), (2, "Installierte Treiber")]);

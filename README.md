@@ -36,7 +36,12 @@ Tests: `cargo test --target x86_64-pc-windows-gnu` (unter Windows oder mit Wine)
 | `src/modus.rs` | Leistungsmodi |
 | `src/updates.rs`, `src/treiber.rs` | winget, Treiber, Autostart |
 | `src/aufraeumen.rs` | Speicher, doppelte Dateien, Registry-Bereinigung |
-| `src/windows_seite.rs` | Hardware, Reparatur, Abstürze, Entrümpeln, Akku & Energie |
+| `src/pc.rs` | „Mein PC“ mit allen Bauteil-Seiten |
+| `src/mess.rs` | alle Messwerte mit Höchst- und Tiefstwert, Arbeitsspeicher, Bildschirme |
+| `src/laptop.rs` | Huawei-Modi, Ladegrenze, Windows-Energieregler |
+| `src/vergleich.rs` | Energiemodi vergleichen |
+| `src/wache.rs` | Lade-Erinnerung, Moduswechsel und Herunterfahren im Hintergrund |
+| `src/windows_seite.rs` | Reparatur, Abstürze, Entrümpeln, Akku & Energie |
 | `src/tests_hw.rs` | Tests & Benchmarks |
 | `src/gpu.rs` | Dauerlast und Speichertest auf der Grafikkarte (wgpu) |
 | `src/strom.rs` | Watt je Programm, Akkufresser, USB-Messung |

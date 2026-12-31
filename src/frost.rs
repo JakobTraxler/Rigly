@@ -77,7 +77,7 @@ impl Frost {
     pub fn jetzt(&self) { self.sag(JETZT, 0); }
     pub fn kuerzel(&self, an: bool) { self.sag(TASTE, an as usize); }
 }
-fn eigenes_fenster() -> Option<HWND> {
+pub fn eigenes_fenster() -> Option<HWND> {
     unsafe extern "system" fn ruf(h: HWND, l: LPARAM) -> BOOL {
         let x = unsafe { &mut *(l.0 as *mut Option<HWND>) };
         if pid_von(h) == std::process::id() && titel(h) == "Rigly" && unsafe { IsWindowVisible(h) }.as_bool() { *x = Some(h); return false.into(); }

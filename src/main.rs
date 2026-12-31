@@ -8,9 +8,12 @@ mod gpu;
 mod hw;
 mod icons;
 mod jagd;
+mod laptop;
 mod leistung;
 mod live;
+mod mess;
 mod modus;
+mod pc;
 mod platten;
 mod programme;
 mod reg;
@@ -25,6 +28,8 @@ mod uebersicht;
 mod ui;
 mod updates;
 mod util;
+mod vergleich;
+mod wache;
 mod windows_seite;
 
 use eframe::egui::{self, *};
@@ -32,14 +37,17 @@ use ui::*;
 use util::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Seite { Uebersicht, Prozesse, Sensoren, Hardware, Programme, Updates, Autostart, Speicher, Platten, Doppelte, Registry, Reparatur, Entruempeln, Energie, Netzwerk, Tests, Einstellungen }
+pub enum Seite { Uebersicht, /// Bauteil und Reiter
+    Pc(mess::Teil, u8), Prozesse, Programme, Updates, Autostart, Speicher, Registry, Reparatur, Entruempeln, Netzwerk, Einstellungen }
+/// Was die Schnellknöpfe der Übersicht auslösen
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Aktion { Updates, Treiber, Aufraeumen, Speedtest, Jagd, Testen }
 use Seite::*;
 const MENUE: &[(&str, &[(Seite, Sym, &str, &str)])] = &[
-    ("", &[(Uebersicht, Sym::Haus, "Übersicht", "uebersicht")]),
-    ("ÜBERWACHEN", &[(Prozesse, Sym::Prozesse, "Taskmanager", "prozesse"), (Sensoren, Sym::Sensor, "Sensoren & Zustand", "sensoren"), (Energie, Sym::Akku, "Akku & Energie", "energie"), (Netzwerk, Sym::Netz, "Netzwerk", "netzwerk"), (Tests, Sym::Test, "Tests & Benchmarks", "tests")]),
+    ("", &[(Uebersicht, Sym::Haus, "Übersicht", "uebersicht"), (Pc(mess::Teil::Alle, 0), Sym::Chip, "Mein PC", "pc"), (Prozesse, Sym::Prozesse, "Taskmanager", "prozesse"), (Netzwerk, Sym::Netz, "Netzwerk", "netzwerk")]),
     ("PROGRAMME", &[(Programme, Sym::Paket, "Deinstallieren", "programme"), (Updates, Sym::Update, "Updates & Treiber", "updates"), (Autostart, Sym::Start, "Autostart", "autostart")]),
-    ("AUFRÄUMEN", &[(Speicher, Sym::Kuchen, "Speicherverwaltung", "speicher"), (Platten, Sym::Platte, "Datenträgerverwaltung", "platten"), (Doppelte, Sym::Doppelt, "Doppelte Dateien", "doppelte"), (Registry, Sym::Registry, "Registry", "registry"), (Entruempeln, Sym::Schild, "Entrümpeln", "entruempeln")]),
-    ("WINDOWS", &[(Reparatur, Sym::Schluessel, "Reparatur & Abstürze", "reparatur"), (Hardware, Sym::Info, "Geräteinformationen", "hardware")]),
+    ("AUFRÄUMEN", &[(Speicher, Sym::Kuchen, "Speicherverwaltung", "speicher"), (Registry, Sym::Registry, "Registry", "registry"), (Entruempeln, Sym::Schild, "Entrümpeln", "entruempeln")]),
+    ("WINDOWS", &[(Reparatur, Sym::Schluessel, "Reparatur & Abstürze", "reparatur")]),
 ];
 
 /// Rückfrage vor allem, was etwas verändert
@@ -63,15 +71,26 @@ pub struct Optionen {
     pub ausgeblendet: Vec<(String, String)>,
     /// Strg + Umschalt + J friert den Bildschirm für den Jagdmodus ein
     pub jagdtaste: bool,
+    /// Erinnerung zum An- und Abstecken
+    pub lade_melden: bool,
+    pub lade_unten: u8,
+    pub lade_oben: u8,
+    /// Minuten ohne Eingabe bis zum Herunterfahren, 0 = aus
+    pub aus_nach: u32,
+    pub auto_modus: bool,
+    pub modus_netz: u8,
+    pub modus_akku: u8,
+    /// Bis zu welcher Version neue Kacheln schon in die Übersicht gelegt wurden
+    pub kacheln_stand: u8,
 }
 impl Default for Optionen {
     fn default() -> Self {
-        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard(), limit_gpu: 87.0, ausgeblendet: vec![], jagdtaste: true }
+        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard(), limit_gpu: 87.0, ausgeblendet: vec![], jagdtaste: true, lade_melden: false, lade_unten: 40, lade_oben: 80, aus_nach: 0, auto_modus: false, modus_netz: 2, modus_akku: 0, kacheln_stand: 0 }
     }
 }
 impl Optionen {
     fn laden() -> Self {
-        std::fs::read(daten().join("einstellungen.json")).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()).map(|mut o| { o.kacheln = uebersicht::pruefen(&o.kacheln); o }).unwrap_or_default()
+        std::fs::read(daten().join("einstellungen.json")).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()).map(|mut o| { o.kacheln = uebersicht::pruefen(&o.kacheln); if o.kacheln_stand == 0 { uebersicht::neue(&mut o.kacheln); } o.kacheln_stand = 1; o }).unwrap_or_default()
     }
     pub fn speichern(&self) {
         if let Ok(b) = serde_json::to_vec_pretty(self) {
@@ -81,6 +100,11 @@ impl Optionen {
 }
 /// Was alle Seiten brauchen
 pub struct Gemeinsam {
+    pub modus: Option<modus::Stand>,
+    pub modus_laeuft: bool,
+    /// Modus, den eine Seite einstellen möchte
+    pub modus_wunsch: Option<u8>,
+    pub aktion: Option<Aktion>,
     pub frost: std::sync::Arc<frost::Frost>,
     pub live: live::Live,
     pub kon: Konsole,
@@ -127,12 +151,20 @@ struct App {
     wi: windows_seite::SeiteWindows,
     te: tests_hw::SeiteTests,
     pl: platten::SeitePlatten,
+    pc: pc::SeitePc,
+    usb: Vec<(String, String)>,
+    usb_zeit: f64,
+    wache: wache::Wache,
     neu: Laden<selbst::Ergebnis>,
     neu_spaeter: bool,
     neu_von_hand: bool,
     jagd: Option<jagd::Jagd>,
     jagd_aus: Option<Job<()>>,
     frost_zeit: f64,
+    opengl: bool,
+    opengl_lief: bool,
+    /// 0 automatisch, 1 OpenGL, 2 DirectX
+    weg: usize,
     ohne: Option<Job<()>>,
     ohne_an: bool,
     bilder: u32,
@@ -147,9 +179,9 @@ impl App {
         #[allow(unused_mut)]
         let mut a = Self {
             seite: Uebersicht,
-            g: Gemeinsam { frost: frost::Frost::start(cc.egui_ctx.clone(), opt.jagdtaste), live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, weg: None, zeit: 0.0, lief: false, nach_groesse: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
-            ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(), pl: Default::default(),
-            neu: Default::default(), neu_spaeter: false, neu_von_hand: false, jagd: None, jagd_aus: None, frost_zeit: -9.0, ohne: None, ohne_an: start::an(), bilder: 0,
+            g: Gemeinsam { modus: None, modus_laeuft: false, modus_wunsch: None, aktion: None, frost: frost::Frost::start(cc.egui_ctx.clone(), opt.jagdtaste), live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, weg: None, zeit: 0.0, lief: false, nach_groesse: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
+            ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(), pl: Default::default(), pc: Default::default(), usb: vec![], usb_zeit: -9.0, wache: Default::default(),
+            neu: Default::default(), neu_spaeter: false, neu_von_hand: false, jagd: None, jagd_aus: None, frost_zeit: -9.0, opengl: mit_opengl(weg_gewaehlt()), opengl_lief: mit_opengl(weg_gewaehlt()), weg: weg_gewaehlt(), ohne: None, ohne_an: start::an(), bilder: 0,
             #[cfg(feature = "demo")]
             foto: Default::default(),
         };
@@ -196,7 +228,7 @@ impl App {
                 }
                 for (s, y, t, _) in *p {
                     let n = if *s == Prozesse { haenger } else { 0 };
-                    if menuepunkt(ui, *y, t, self.seite == *s, n) {
+                    if menuepunkt(ui, *y, t, self.seite == *s || matches!((self.seite, s), (Pc(..), Pc(..))), n) {
                         self.seite = *s;
                     }
                 }
@@ -217,6 +249,16 @@ impl App {
                 thema(ui.ctx(), self.g.opt.thema);
                 neu = true;
             }
+            ui.label("Zeichenweg, falls das Fenster flackert");
+            let vor = self.weg;
+            if reiter(ui, &mut self.weg, &[(0, "Automatisch"), (1, "OpenGL"), (2, "DirectX")]) && self.weg != vor {
+                for (n, i) in [(1, "opengl.txt"), (2, "directx.txt")] { let p = daten().join(i); let _ = if self.weg == n { std::fs::write(p, "In den Einstellungen gewählt") } else { std::fs::remove_file(p) }; }
+                self.opengl = mit_opengl(self.weg);
+            }
+            if self.opengl != self.opengl_lief { ui.horizontal(|ui| {
+                leise(ui, "Gilt ab dem nächsten Start von Rigly.");
+                if ui.add_enabled(!self.g.kon.laeuft(), Button::new("Jetzt neu starten")).clicked() { if let Ok(p) = std::env::current_exe() { let _ = std::process::Command::new(p).spawn(); } ui.ctx().send_viewport_cmd(ViewportCommand::Close); }
+            }); }
         });
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -282,6 +324,18 @@ impl App {
         });
         if neu {
             self.g.opt.speichern();
+        }
+    }
+    /// Schnellknöpfe der Übersicht
+    fn aktionen(&mut self) {
+        match self.g.aktion.take() {
+            Some(Aktion::Updates) => { self.up.tab = 0; self.seite = Updates; self.up.neu_suchen(); }
+            Some(Aktion::Treiber) => { self.up.tab = 1; self.seite = Updates; self.up.treiber_suchen(); }
+            Some(Aktion::Aufraeumen) => { self.au.reiter = 0; self.au.ansicht = 0; self.seite = Speicher; }
+            Some(Aktion::Speedtest) => { self.seite = Netzwerk; self.lv.speed.los.store(true, std::sync::atomic::Ordering::Relaxed); }
+            Some(Aktion::Jagd) => self.pr.jagen = true,
+            Some(Aktion::Testen) => { self.seite = Pc(mess::Teil::Alle, 0); let d = sperre(&self.g.live.d).clone(); self.te.alles(&d); }
+            None => {}
         }
     }
     /// Lädt alle Seiten nach dem Start nacheinander im Hintergrund, höchstens zwei gleichzeitig. Eine geöffnete Seite startet ihre Daten selbst sofort.
@@ -422,16 +476,23 @@ fn logo(ctx: &Context) -> TextureId {
     t.id()
 }
 impl eframe::App for App {
+    /// Wird auch aufgerufen, wenn das Fenster minimiert ist
+    fn logic(&mut self, ctx: &Context, _f: &mut eframe::Frame) {
+        self.te.takt(&mut self.g);
+        self.pc.modi.takt();
+        self.wi.modus_takt(&mut self.g);
+        self.wachen(ctx);
+    }
     fn ui(&mut self, ui: &mut Ui, _f: &mut eframe::Frame) {
         self.bilder += 1;
         // dritter Durchlauf: das Fenster hat wirklich schon gezeichnet
-        if self.bilder == 3 { log(&format!("Fenster offen ({})", if _f.wgpu_render_state().is_some() { "DirectX/Vulkan" } else { "OpenGL" })); }
+        if self.bilder == 3 { log(&format!("Fenster offen ({})", match _f.wgpu_render_state() { Some(s) => { let i = s.adapter.get_info(); format!("{:?}, {}, Treiber {}", i.backend, i.name, i.driver_info) } None => "OpenGL".into() })); }
         let ctx = ui.ctx().clone();
         self.g.zeit = ctx.input(|i| i.time);
         #[cfg(feature = "demo")]
         demo::foto(self, &ctx);
         if let Some(s) = self.g.gehe.take() {
-            if self.seite == Entruempeln { self.pr.tab = 1; }
+            if self.seite == Entruempeln && s == Programme { self.pr.tab = 1; }
             if std::mem::take(&mut self.g.nach_groesse) { self.pr.tab = 0; self.pr.sort = (2, true); }
             self.seite = s;
         }
@@ -446,6 +507,8 @@ impl eframe::App for App {
         let dunkel = ui.visuals().dark_mode;
         let seite_bg = if dunkel { Color32::from_rgb(31, 32, 41) } else { Color32::WHITE };
         Panel::left("menue").exact_size(228.0).resizable(false).frame(Frame::new().fill(seite_bg).inner_margin(Margin::symmetric(10, 4))).show(ui, |ui| self.menue(ui));
+        self.aktionen();
+        self.wache_zeigen(&ctx);
         self.update_leiste(ui);
         if self.g.kon_offen {
             Panel::bottom("konsole").resizable(true).default_size(190.0).frame(Frame::new().fill(seite_bg).inner_margin(Margin::same(12))).show(ui, |ui| self.konsole(ui));
@@ -461,27 +524,25 @@ impl eframe::App for App {
             if gut && self.g.zeit - seit > 9.0 { meldung_weg = true; }
         }
         if meldung_weg { self.g.meldung = None; }
-        hw::GPU_ANSEHEN.store(matches!(self.seite, Sensoren | Tests | Energie), std::sync::atomic::Ordering::Relaxed);
+        hw::GPU_ANSEHEN.store(matches!(self.seite, Pc(mess::Teil::Alle | mess::Teil::Gpu | mess::Teil::Strom, _)), std::sync::atomic::Ordering::Relaxed);
         CentralPanel::default().frame(Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin { left: 22, right: 22, top: 18, bottom: 14 })).show(ui, |ui| {
-            let g = &mut self.g;
-            ui.push_id(self.seite as u8, |ui| match self.seite {
-                Uebersicht => rollen(ui, |ui| self.ub.zeigen(ui, g)),
-                Prozesse => self.lv.prozesse(ui, g),
-                Sensoren => rollen(ui, |ui| self.lv.sensoren(ui, g)),
-                Netzwerk => self.lv.netzwerk(ui, g),
-                Hardware => rollen(ui, |ui| self.wi.hardware(ui, g)),
-                Programme => self.pr.zeigen(ui, g),
-                Updates => self.up.zeigen(ui, g),
-                Autostart => self.up.autostart(ui, g),
-                Speicher => self.au.speicher(ui, g),
-                Doppelte => self.au.doppelte(ui, g),
-                Registry => self.au.registry(ui, g),
-                Platten => rollen(ui, |ui| self.pl.zeigen(ui, g)),
-                Reparatur => self.wi.reparatur(ui, g),
-                Entruempeln => self.wi.entruempeln(ui, g),
-                Energie => rollen(ui, |ui| self.wi.energie(ui, g)),
-                Tests => rollen(ui, |ui| self.te.zeigen(ui, g)),
-                Einstellungen => {}
+            let seite = self.seite;
+            ui.push_id(format!("{seite:?}"), |ui| {
+                let g = &mut self.g;
+                match seite {
+                    Uebersicht => rollen(ui, |ui| self.ub.zeigen(ui, g)),
+                    Pc(t, r) => self.mein_pc(ui, t, r),
+                    Prozesse => self.lv.prozesse(ui, g),
+                    Netzwerk => self.lv.netzwerk(ui, g),
+                    Programme => self.pr.zeigen(ui, g),
+                    Updates => self.up.zeigen(ui, g),
+                    Autostart => self.up.autostart(ui, g),
+                    Speicher => self.speicherseite(ui),
+                    Registry => self.au.registry(ui, g),
+                    Reparatur => self.wi.reparatur(ui, g),
+                    Entruempeln => self.wi.entruempeln(ui, g),
+                    Einstellungen => {}
+                }
             });
             if self.seite == Einstellungen {
                 rollen(ui, |ui| self.einstellungen(ui));
@@ -493,15 +554,25 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.te.stopp();
+        self.pc.modi.stopp();
         self.pl.stopp();
         self.lv.speed.stopp();
         log("Rigly beendet");
     }
 }
-fn rollen(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
+pub fn rollen(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     ScrollArea::vertical().auto_shrink([false, false]).show(ui, f);
 }
 
+/// Liegt diese Datei da, zeichnet Rigly mit OpenGL
+fn opengl_merker() -> std::path::PathBuf { daten().join("opengl.txt") }
+fn weg_gewaehlt() -> usize { if opengl_merker().exists() { 1 } else if daten().join("directx.txt").exists() { 2 } else { 0 } }
+/// Auf Laptops nur mit Intel-Grafik wechselt Windows bei DirectX und Vulkan zwischen zwei Anzeigewegen, und das Fenster wird kurz dunkler.
+/// OpenGL geht dort immer über denselben Weg.
+fn mit_opengl(weg: usize) -> bool {
+    static INTEL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match weg { 1 => true, 2 => false, _ => *INTEL.get_or_init(|| { let k = hw::karten(); !k.is_empty() && k.iter().all(|k| k.intel) }) }
+}
 fn main() {
     // für Prüfung und Fehlersuche: --ohne-nachfrage=an | aus
     if let Some(a) = std::env::args().find_map(|a| a.strip_prefix("--ohne-nachfrage=").map(|x| x == "an")) {
@@ -517,8 +588,9 @@ fn main() {
     }));
     log(concat!("Rigly ", env!("CARGO_PKG_VERSION"), " startet"));
     // Zeichenweg: DirectX 12 / Vulkan; scheitert der Start, nimmt der nächste OpenGL.
-    let merker = daten().join("opengl.txt");
-    let gl = merker.exists() || std::env::args().any(|a| a == "--opengl") || cfg!(feature = "demo");
+    let merker = opengl_merker();
+    let weg = weg_gewaehlt();
+    let gl = !std::env::args().any(|a| a == "--directx") && mit_opengl(weg) || std::env::args().any(|a| a == "--opengl") || cfg!(feature = "demo");
     let icon = egui::IconData { rgba: include_bytes!("../assets/logo128.rgba").to_vec(), width: 128, height: 128 };
     let mut o = eframe::NativeOptions {
         viewport: ViewportBuilder::default().with_title("Rigly").with_inner_size([1240.0, if cfg!(feature = "demo") && std::env::var("RIGLY_EDIT").is_ok_and(|x| !x.is_empty()) { 1400.0 } else { 840.0 }]).with_min_inner_size([980.0, 620.0]).with_icon(icon),
@@ -529,7 +601,8 @@ fn main() {
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(s) = &mut o.wgpu_options.wgpu_setup {
         // sparsame Karte: Rigly soll die große Grafikkarte nicht wecken
         s.power_preference = wgpu::PowerPreference::LowPower;
-        s.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+        // nur DirectX 12: Über Vulkan flackert das Fenster mit manchen Intel-Treibern
+        s.instance_descriptor.backends = wgpu::Backends::DX12;
     }
     if let Err(e) = eframe::run_native("Rigly", o, Box::new(|cc| Ok(Box::new(App::neu(cc))))) {
         log(&format!("Fenster startet nicht: {e}"));
@@ -540,6 +613,12 @@ fn main() {
             }
         } else {
             let _ = std::fs::remove_file(&merker);
+            // automatisch gewähltes OpenGL geht nicht: dauerhaft DirectX nehmen
+            if weg == 0 && !std::env::args().any(|a| a == "--opengl") {
+                let _ = std::fs::write(daten().join("directx.txt"), "OpenGL startete nicht");
+                if let Ok(p) = std::env::current_exe() { let _ = std::process::Command::new(p).arg("--directx").spawn(); }
+                return;
+            }
             rfd::MessageDialog::new().set_title("Rigly").set_description(format!("Das Fenster konnte nicht geöffnet werden.\n{e}")).show();
         }
     }
