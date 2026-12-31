@@ -28,10 +28,10 @@ fn exe_von(pid: u32) -> PathBuf {
         if ok { String::from_utf16_lossy(&b[..n as usize]).into() } else { PathBuf::new() }
     }
 }
-fn klasse(h: HWND) -> String { let mut b = [0u16; 128]; let n = unsafe { GetClassNameW(h, &mut b) }; String::from_utf16_lossy(&b[..n.max(0) as usize]) }
-fn titel(h: HWND) -> String { let mut b = [0u16; 256]; let n = unsafe { GetWindowTextW(h, &mut b) }; String::from_utf16_lossy(&b[..n.max(0) as usize]) }
-fn pid_von(h: HWND) -> u32 { let mut p = 0; unsafe { GetWindowThreadProcessId(h, Some(&mut p)); } p }
-fn rahmen_von(h: HWND) -> (i32, i32, i32, i32) {
+pub fn klasse(h: HWND) -> String { let mut b = [0u16; 128]; let n = unsafe { GetClassNameW(h, &mut b) }; String::from_utf16_lossy(&b[..n.max(0) as usize]) }
+pub fn titel(h: HWND) -> String { let mut b = [0u16; 256]; let n = unsafe { GetWindowTextW(h, &mut b) }; String::from_utf16_lossy(&b[..n.max(0) as usize]) }
+pub fn pid_von(h: HWND) -> u32 { let mut p = 0; unsafe { GetWindowThreadProcessId(h, Some(&mut p)); } p }
+pub fn rahmen_von(h: HWND) -> (i32, i32, i32, i32) {
     let mut r = RECT::default();
     unsafe { if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() { let _ = GetWindowRect(h, &mut r); } }
     (r.left, r.top, r.right, r.bottom)
@@ -116,6 +116,21 @@ pub fn unter(p: POINT, prg: &[Prg], apps: &[Apx]) -> Option<Beute> {
         let k = klasse(h);
         if k == "Progman" || k == "WorkerW" {
             let (n, r) = desktop_symbol(p)?;
+            return Some(symbol_beute(n, r, prg, apps));
+        }
+        let exe = exe_von_fenster(h);
+        let art = if exe.as_os_str().is_empty() { Art::Unklar } else { zuordnen(&exe, prg, apps) };
+        Some(Beute { titel: titel(h), exe, art, rahmen: rahmen_von(h) })
+    }
+}
+pub fn exe_von_fenster(h: HWND) -> PathBuf {
+    let pid = pid_von(h);
+    let exe = exe_von(pid);
+    if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("ApplicationFrameHost.exe")) { if let Some(k) = kind_prozess(h, pid) { return exe_von(k); } }
+    exe
+}
+/// Welches Programm steckt hinter einem Desktop-Symbol?
+pub fn symbol_beute(n: String, r: (i32, i32, i32, i32), prg: &[Prg], apps: &[Apx]) -> Beute {
             let orte = [env("USERPROFILE").join("Desktop"), env("PUBLIC").join("Desktop"), env("OneDrive").join("Desktop")];
             let l = orte.iter().flat_map(|o| [o.join(format!("{n}.lnk")), o.join(&n)]).find(|x| x.is_file());
             let exe = l.as_deref().and_then(|l| if l.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) { lnk_ziel(l) } else { Some(l.to_path_buf()) }).unwrap_or_default();
@@ -125,13 +140,7 @@ pub fn unter(p: POINT, prg: &[Prg], apps: &[Apx]) -> Option<Beute> {
                 let v: Vec<&Prg> = prg.iter().filter(|p| passt(&n, &p.name) == Some(true)).collect();
                 if v.len() == 1 && exe.as_os_str().is_empty() { art = Art::Programm(v[0].schluessel.clone()); }
             }
-            return Some(Beute { titel: n, exe, art, rahmen: r });
-        }
-        let mut exe = exe_von(pid);
-        if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("ApplicationFrameHost.exe")) { if let Some(k) = kind_prozess(h, pid) { exe = exe_von(k); } }
-        let art = if exe.as_os_str().is_empty() { Art::Unklar } else { zuordnen(&exe, prg, apps) };
-        Some(Beute { titel: titel(h), exe, art, rahmen: rahmen_von(h) })
-    }
+            Beute { titel: n, exe, art, rahmen: r }
 }
 
 /// Farbiger Rahmen aus vier schmalen Fenstern, durch die man hindurchklickt
@@ -175,11 +184,30 @@ pub struct Jagd {
     sicher: bool,
     infos: bool,
     zuletzt: f64,
+    /// Zeitpunkt, zu dem eingefroren wird
+    pub friert: Option<f64>,
+    war_klein: bool,
 }
-const LEISTE: Vec2 = vec2(600.0, 92.0);
+const LEISTE: Vec2 = vec2(760.0, 92.0);
 impl Jagd {
     #[cfg(feature = "demo")]
     pub fn demo(b: Beute) -> Self { Self { fest: Some(b), klein: true, infos: true, ..Default::default() } }
+    /// Im Standbild wurde etwas angeklickt: gleich das Menü zeigen
+    pub fn fund(&mut self, ctx: &Context, f: crate::frost::Fund) {
+        self.war_klein |= f.war_klein;
+        if self.klein { self.menue_an(ctx, &f.beute); }
+        self.fest = Some(f.beute);
+    }
+    fn menue_an(&mut self, ctx: &Context, b: &Beute) {
+        let ppp = ctx.pixels_per_point();
+        let m = ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1600.0, 900.0));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(350.0, 372.0)));
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2((b.rahmen.2 as f32 / ppp + 12.0).min(m.x - 380.0).max(24.0), (b.rahmen.1 as f32 / ppp).min(m.y - 570.0).max(24.0))));
+        self.sicher = false;
+        self.infos = false;
+    }
+    /// War Rigly vor dem Standbild minimiert, verschwindet es danach wieder
+    pub fn wieder_klein(&self) -> bool { self.war_klein }
     /// Fenster wieder auf alte Größe bringen
     pub fn zurueck(&mut self, ctx: &Context) {
         self.rahmen.zeigen(None);
@@ -193,6 +221,8 @@ impl Jagd {
     }
     pub fn zeigen(&mut self, ui: &mut Ui, g: &crate::Gemeinsam, prg: &[Prg], apps: &[Apx], auto: &[Auto]) -> Tat {
         let ctx = ui.ctx().clone();
+        // aus der Taskleiste geholt: erst wenn das Fenster wirklich da ist, stimmen Lage und Größe
+        if !self.klein && ctx.input(|i| i.viewport().minimized == Some(true)) { ctx.request_repaint_after(std::time::Duration::from_millis(30)); return Tat::Nichts; }
         if !self.klein {
             self.klein = true;
             ctx.input(|i| { let v = i.viewport(); self.vorher = Some((v.outer_rect.map(|r| r.min).unwrap_or(pos2(80.0, 60.0)), v.inner_rect.map(|r| r.size()).unwrap_or(vec2(1240.0, 800.0)), v.maximized.unwrap_or(false))); });
@@ -201,6 +231,7 @@ impl Jagd {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(LEISTE));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(24.0, 24.0)));
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+            if let Some(b) = self.fest.clone() { self.menue_an(&ctx, &b); }
         }
         if self.fest.is_some() { return self.menue(ui, g, prg, auto); }
         let ak = akzent(ui);
@@ -214,16 +245,25 @@ impl Jagd {
             a.on_hover_cursor(CursorIcon::Crosshair);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.set_width(ui.available_width() - 104.0);
+                ui.set_width(ui.available_width() - 326.0);
                 ui.add_space(10.0);
                 match (&self.beute, self.zieht) {
                     (Some(b), true) => { ui.add(Label::new(fett(name(b, prg, apps), 15.0)).truncate()); leise(ui, art_text(&b.art)); }
                     (_, true) => { ui.label(fett("Jagdmodus", 15.0)); leise(ui, "Hier ist nichts, was Rigly kennt."); }
-                    _ => { ui.label(fett("Jagdmodus", 15.0)); leise(ui, "Zieh das Fadenkreuz auf ein Fenster oder Desktop-Symbol. Esc bricht ab."); }
+                    _ => {
+                        ui.label(fett("Jagdmodus", 15.0));
+                        let n = self.friert.map(|t| (t - ctx.input(|i| i.time)).ceil().max(1.0));
+                        leise(ui, match n { Some(n) => format!("Einfrieren in {n:.0} … Öffne jetzt das Menü oder Fenster."), None => "Zieh das Fadenkreuz auf ein Fenster oder Symbol, oder friere den Bildschirm ein.".into() });
+                    }
                 }
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| if ui.button("Schließen").clicked() { t = Tat::Ende; });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Schließen").clicked() { t = Tat::Ende; }
+                if ui.add_enabled(self.friert.is_none(), Button::new("In 3 Sekunden")).on_hover_text("Zeit genug, um vorher ein Menü oder Fenster zu öffnen, das beim Klicken wieder verschwindet").clicked() { self.friert = Some(ctx.input(|i| i.time) + 3.0); }
+                if haupt(ui, "Einfrieren").on_hover_text("Geht auch jederzeit mit Strg + Umschalt + J").clicked() { self.friert = Some(0.0); }
+            });
         });
+        if let Some(z) = self.friert { if ctx.input(|i| i.time) >= z { self.friert = None; g.frost.jetzt(); } else { ctx.request_repaint_after(std::time::Duration::from_millis(100)); } }
         let taste = |k: i32| unsafe { GetAsyncKeyState(k) } as u16 & 0x8000 != 0;
         if self.zieht {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
@@ -241,12 +281,7 @@ impl Jagd {
             if los {
                 self.zieht = false;
                 if let Some(b) = self.beute.take() {
-                    let ppp = ctx.pixels_per_point();
-                    let ort = pos2((b.rahmen.2 as f32 / ppp + 12.0).min(ctx.input(|i| i.viewport().monitor_size).map(|m| m.x).unwrap_or(1600.0) - 380.0).max(24.0), (b.rahmen.1 as f32 / ppp).min(ctx.input(|i| i.viewport().monitor_size).map(|m| m.y).unwrap_or(900.0) - 570.0).max(24.0));
-                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(350.0, 372.0)));
-                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(ort));
-                    self.sicher = false;
-                    self.infos = false;
+                    self.menue_an(&ctx, &b);
                     self.fest = Some(b);
                 } else { self.rahmen.zeigen(None); }
             }
@@ -311,21 +346,21 @@ impl Jagd {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if haupt(ui, "Weiter jagen").clicked() { self.fest = None; self.rahmen.zeigen(None); ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(LEISTE)); ui.ctx().send_viewport_cmd(ViewportCommand::OuterPosition(pos2(24.0, 24.0))); }
+            if haupt(ui, "Weiter jagen").clicked() { self.fest = None; self.war_klein = false; self.rahmen.zeigen(None); ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(LEISTE)); ui.ctx().send_viewport_cmd(ViewportCommand::OuterPosition(pos2(24.0, 24.0))); }
             if ui.button("Schließen").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) { t = Tat::Ende; }
         });
         t
     }
 }
 fn enthaelt(befehl: &str, exe: &Path) -> bool { norm(exe).is_some_and(|e| ausschreiben(befehl).to_lowercase().contains(&e)) }
-fn name(b: &Beute, prg: &[Prg], apps: &[Apx]) -> String {
+pub fn name(b: &Beute, prg: &[Prg], apps: &[Apx]) -> String {
     match &b.art {
         Art::Programm(s) => prg.iter().find(|p| &p.schluessel == s).map(|p| p.name.clone()),
         Art::App(n) => apps.iter().find(|a| &a.name == n).map(app_name),
         _ => None,
     }.unwrap_or_else(|| if b.titel.is_empty() { b.exe.file_stem().unwrap_or_default().to_string_lossy().to_string() } else { b.titel.clone() })
 }
-fn art_text(a: &Art) -> &'static str {
+pub fn art_text(a: &Art) -> &'static str {
     match a { Art::Programm(_) => "Installiertes Programm", Art::App(_) => "Windows-App", Art::Windows => "Gehört zu Windows", Art::Tragbar => "Tragbares Programm, nicht installiert", Art::Unklar => "Nicht sicher zuzuordnen" }
 }
 

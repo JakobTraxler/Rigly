@@ -92,7 +92,7 @@ pub fn fett(t: impl Into<String>, g: f32) -> RichText {
 
 // ------------------------------------------------------------------ Symbole (selbst gezeichnet, 24er-Raster)
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sym { Haus, Prozesse, Sensor, Chip, Paket, Update, Start, Platte, Doppelt, Registry, Schluessel, Schild, Blitz, Netz, Test, Zahnrad, Akku, Kuchen, Info, Blatt, Waage, Foto, Video, Fenster, Wolke, Dokument, Uhr, Muell, Punkte, Ziel, Ordner, Kreuz, Haken, Drehen, Warnung, Ton, Funk, Usb, Bluetooth, Tastatur, Stift, Spalten, Raster, Schloss }
+pub enum Sym { Haus, Hoch, Prozesse, Sensor, Chip, Paket, Update, Start, Platte, Doppelt, Registry, Schluessel, Schild, Blitz, Netz, Test, Zahnrad, Akku, Kuchen, Info, Blatt, Waage, Foto, Video, Fenster, Wolke, Dokument, Uhr, Muell, Punkte, Ziel, Ordner, Kreuz, Haken, Drehen, Warnung, Ton, Funk, Usb, Bluetooth, Tastatur, Stift, Spalten, Raster, Schloss }
 fn bogen(x: f32, y: f32, r: f32, von: f32, bis: f32) -> Vec<(f32, f32)> {
     (0..=24).map(|i| { let w = (von + (bis - von) * i as f32 / 24.0).to_radians(); (x + r * w.cos(), y + r * w.sin()) }).collect()
 }
@@ -115,6 +115,7 @@ pub fn symbol(p: &Painter, r: Rect, s: Sym, c: Color32) {
         Sym::Chip => { b(6., 6., 12., 12.); b(10., 10., 4., 4.); for i in [9., 15.] { l(&[(i, 6.), (i, 2.5)]); l(&[(i, 18.), (i, 21.5)]); l(&[(6., i), (2.5, i)]); l(&[(18., i), (21.5, i)]); } }
         Sym::Paket => { l(&[(12., 2.5), (21., 7.), (21., 17.), (12., 21.5), (3., 17.), (3., 7.), (12., 2.5)]); l(&[(3., 7.), (12., 11.5), (21., 7.)]); l(&[(12., 11.5), (12., 21.5)]); }
         Sym::Update => { l(&[(12., 3.), (12., 15.)]); l(&[(7., 10.), (12., 15.), (17., 10.)]); l(&[(4., 16.), (4., 21.), (20., 21.), (20., 16.)]); }
+        Sym::Hoch => { l(&[(12., 3.), (12., 15.)]); l(&[(7., 8.), (12., 3.), (17., 8.)]); l(&[(4., 16.), (4., 21.), (20., 21.), (20., 16.)]); }
         Sym::Start => { k(12., 12., 9.5); l(&[(10., 8.), (16., 12.), (10., 16.), (10., 8.)]); }
         Sym::Platte => { b(3., 5., 18., 14.); l(&[(3., 14.), (21., 14.)]); k(17., 16.6, 0.7); l(&[(6., 16.6), (11., 16.6)]); }
         Sym::Doppelt => { b(8., 8., 13., 13.); l(&[(5., 16.), (3., 16.), (3., 3.), (16., 3.), (16., 5.)]); }

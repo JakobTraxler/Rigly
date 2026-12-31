@@ -65,15 +65,71 @@ fn programm(h: &str) -> Option<&'static str> {
     [("asus", "Armoury Crate oder MyASUS"), ("lenovo", "Lenovo Vantage"), ("micro-star", "MSI Center"), ("msi", "MSI Center"), ("acer", "NitroSense oder PredatorSense"), ("dell", "Alienware Command Center oder MyDell"), ("alienware", "Alienware Command Center"), ("hp", "OMEN Gaming Hub"), ("hewlett", "OMEN Gaming Hub"), ("gigabyte", "Gigabyte Control Center"), ("razer", "Razer Synapse"), ("samsung", "Samsung Settings"), ("medion", "Medion Control Center"), ("schenker", "Control Center"), ("tuxedo", "Control Center"), ("huawei", "PC Manager"), ("lg ", "LG Smart Assistant")]
         .iter().find(|x| h.starts_with(x.0)).map(|x| x.1)
 }
+// ---- Lenovo Legion / LOQ: eigene Stufen für Lüfter und Leistungsgrenzen ----
+/// Stand der Lenovo-Stufe. Werte: 1 leise, 2 ausbalanciert, 3 Leistung, 255 eigene Einstellung
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+pub struct Lenovo { pub stufe: u32, pub netz: bool }
+pub fn stufe_name(s: u32) -> &'static str { match s { 1 => "Leise", 2 => "Ausbalanciert", 3 => "Leistung", 255 => "Benutzerdefiniert", _ => "unbekannt" } }
+const LENOVO_LESEN: &str = "$ErrorActionPreference='Stop';$o=Get-CimInstance -Namespace root/WMI -ClassName LENOVO_GAMEZONE_DATA|Select-Object -First 1;if(!$o){throw 'keine Lenovo-Steuerung'};\
+    function W($m){$r=Invoke-CimMethod -InputObject $o -MethodName $m;[uint32]$r.Data};\
+    if((W 'IsSupportSmartFan') -lt 1){throw 'keine Lenovo-Stufen'};Add-Type -AssemblyName System.Windows.Forms;\
+    $n=[System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Online';";
+const LENOVO_AUS: &str = "[pscustomobject]@{stufe=(W 'GetSmartFanMode');netz=$n}|ConvertTo-Json -Compress";
+fn ist_lenovo() -> bool { reg::auf(Wurzel::Hklm, r"HARDWARE\DESCRIPTION\System\BIOS").is_some_and(|k| reg::text(&k, "SystemManufacturer").to_lowercase().starts_with("lenovo")) }
+/// None, wenn dieser PC keine Lenovo-Stufen hat oder sie unbekannte Werte melden
+pub fn lenovo() -> Option<Lenovo> {
+    if !ist_lenovo() { return None; }
+    match ps_json::<Lenovo>(&format!("{LENOVO_LESEN}{LENOVO_AUS}")) {
+        Ok(v) => v.into_iter().next().filter(|l| matches!(l.stufe, 1..=3 | 255)),
+        Err(e) => { log(&format!("Lenovo-Stufen: {e}")); None }
+    }
+}
+/// Der Reihe nach zu setzende Stufen. Zwischen Leise und Leistung geht es über Ausbalanciert, manche Geräte springen sonst nicht um.
+fn weg(ist: u32, soll: u32) -> Vec<u32> { if ist == soll { vec![] } else if ist != 2 && soll != 2 { vec![2, soll] } else { vec![soll] } }
+fn lenovo_setzen(soll: u32) -> Erg<()> {
+    let l = lenovo().ok_or("Die Lenovo-Stufen sind nicht erreichbar.")?;
+    if soll == 3 && !l.netz { return Err("Lenovo erlaubt die Stufe „Leistung“ nur mit angestecktem Netzteil. Windows ist umgestellt, die Lüfterstufe bleibt.".into()); }
+    let s = schritte(l.stufe, soll);
+    if s.is_empty() { return Ok(()); }
+    let r = ps_json::<Lenovo>(&format!("{LENOVO_LESEN}{s}{LENOVO_AUS}"))?;
+    let ist = r.first().map(|l| l.stufe).unwrap_or(0);
+    log(&format!("Lenovo-Stufe: {} → {soll} gewünscht, {ist} aktiv", l.stufe));
+    if ist == soll { Ok(()) } else { Err(format!("Windows ist umgestellt, Lenovo ist aber auf der Stufe „{}“ geblieben.", stufe_name(ist))) }
+}
+fn schritte(ist: u32, soll: u32) -> String {
+    weg(ist, soll).iter().map(|s| format!("$null=Invoke-CimMethod -InputObject $o -MethodName SetSmartFanMode -Arguments @{{Data=[uint32]{s}}};Start-Sleep -Milliseconds 600;")).collect()
+}
+#[derive(Clone, Copy)]
+pub struct Stand { pub windows: u8, pub lenovo: Option<Lenovo> }
+pub fn stand() -> Erg<Stand> { Ok(Stand { windows: lesen()?, lenovo: lenovo() }) }
+/// Schaltet Windows und, wo vorhanden, die Stufe von Lenovo. Der zweite Wert ist ein Hinweis, wenn nur ein Teil ging.
+pub fn alles_setzen(m: u8, mit_lenovo: bool) -> Erg<(Stand, Option<String>)> {
+    // Erst Lenovo: dessen Dienst stellt danach manchmal selbst den Windows-Regler um
+    let l = if mit_lenovo { lenovo_setzen(m as u32 + 1).err() } else { None };
+    setzen(m)?;
+    Ok((stand()?, l))
+}
 #[cfg(test)]
 pub fn echt() -> Vec<(&'static str, Erg<String>)> {
     let vor = lesen();
     let r: Vec<String> = [0u8, 2, 1].iter().map(|m| format!("{m}: {:?}", setzen(*m))).collect();
     if let Ok(v) = vor { let _ = setzen(v); }
-    vec![("Leistungsmodus", Ok(format!("vorher {vor:?}, Regler {:?}, {r:?}, {:?}", regler(), hersteller())))]
+    // Das Skript gegen eine nachgestellte Lenovo-Steuerung: von Leise auf Leistung über Ausbalanciert
+    let spiel = "$script:st=1;function Get-CimInstance{[pscustomobject]@{x=1}};function Invoke-CimMethod($InputObject,$MethodName,$Arguments){switch($MethodName){'IsSupportSmartFan'{[pscustomobject]@{Data=1}}'GetSmartFanMode'{[pscustomobject]@{Data=$script:st}}'SetSmartFanMode'{if($Arguments.Data -isnot [uint32]){throw 'Typ'};if([Math]::Abs($script:st-$Arguments.Data) -eq 1){$script:st=$Arguments.Data}}}};";
+    let nach = ps_json::<Lenovo>(&format!("{spiel}{LENOVO_LESEN}{}{LENOVO_AUS}", schritte(1, 3))).and_then(|v| match v.first() { Some(l) if l.stufe == 3 => Ok(format!("{l:?}")), x => Err(format!("{x:?}")) });
+    vec![("Lenovo-Skript (nachgestellt)", nach), ("Leistungsmodus", Ok(format!("vorher {vor:?}, Regler {:?}, {r:?}, {:?}", regler(), hersteller()))), ("Lenovo-Stufen", Ok(format!("{:?}", lenovo())))]
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lenovo_weg() {
+        assert_eq!(super::weg(1, 3), [2, 3]);
+        assert_eq!(super::weg(3, 1), [2, 1]);
+        assert_eq!(super::weg(255, 3), [2, 3]);
+        assert_eq!(super::weg(2, 3), [3]);
+        assert_eq!(super::weg(3, 2), [2]);
+        assert!(super::weg(2, 2).is_empty());
+    }
     #[test]
     fn hersteller() {
         assert_eq!(super::programm("Micro-Star International Co., Ltd."), Some("MSI Center"));
