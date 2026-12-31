@@ -1,9 +1,10 @@
 //! Seiten mit laufenden Werten: Übersicht, Taskmanager, Sensoren, Netzwerk.
 use crate::live::*;
+use crate::mess::Teil;
 use crate::ui::*;
 use crate::util::*;
 use crate::{Gemeinsam, Seite};
-use eframe::egui::{self, *};
+use eframe::egui::*;
 use egui_extras::Column;
 use std::collections::VecDeque;
 
@@ -39,25 +40,25 @@ pub fn befund(d: &Daten) -> Vec<Punkt> {
         v.push(Punkt(SCHLECHT, format!("{} reagiert nicht mehr", if p.titel.is_empty() { &p.name } else { &p.titel }), Some((Seite::Prozesse, "Ansehen"))));
     }
     for s in &d.ssds {
-        if s.warnung { v.push(Punkt(SCHLECHT, format!("{} meldet ein Problem. Daten sichern!", s.name), Some((Seite::Sensoren, "Ansehen")))); }
-        else if s.gesund.is_some_and(|g| g < 20.0) { v.push(Punkt(MITTEL, format!("{} ist fast abgenutzt ({:.0} % übrig)", s.name, s.gesund.unwrap()), Some((Seite::Sensoren, "Ansehen")))); }
-        if s.temp.is_some_and(|t| t >= 70.0) { v.push(Punkt(MITTEL, format!("{} ist heiß ({})", s.name, grad(s.temp)), Some((Seite::Sensoren, "Ansehen")))); }
+        if s.warnung { v.push(Punkt(SCHLECHT, format!("{} meldet ein Problem. Daten sichern!", s.name), Some((Seite::Pc(Teil::Platten, 0), "Ansehen")))); }
+        else if s.gesund.is_some_and(|g| g < 20.0) { v.push(Punkt(MITTEL, format!("{} ist fast abgenutzt ({:.0} % übrig)", s.name, s.gesund.unwrap()), Some((Seite::Pc(Teil::Platten, 0), "Ansehen")))); }
+        if s.temp.is_some_and(|t| t >= 70.0) { v.push(Punkt(MITTEL, format!("{} ist heiß ({})", s.name, grad(s.temp)), Some((Seite::Pc(Teil::Platten, 0), "Ansehen")))); }
     }
     for x in &d.volumen {
         if x.ges > 20_000_000_000 && (x.frei as f64) < x.ges as f64 * 0.1 {
-            v.push(Punkt(MITTEL, format!("Laufwerk {} ist fast voll ({} frei)", x.pfad.trim_end_matches('\\'), gr(x.frei)), Some((Seite::Speicher, "Aufräumen"))));
+            v.push(Punkt(MITTEL, format!("Laufwerk {} ist fast voll ({} frei)", x.pfad.trim_end_matches('\\'), gr(x.frei)), Some((Seite::Pc(Teil::Platten, 5), "Aufräumen"))));
         }
     }
     if let Some(a) = &d.akku {
         if a.neu_wh > 0.0 && a.jetzt_wh > 0.0 && a.jetzt_wh / a.neu_wh < 0.7 {
-            v.push(Punkt(MITTEL, format!("Der Akku fasst nur noch {:.0} % vom Neuzustand", a.jetzt_wh / a.neu_wh * 100.0), Some((Seite::Energie, "Ansehen"))));
+            v.push(Punkt(MITTEL, format!("Der Akku fasst nur noch {:.0} % vom Neuzustand", a.jetzt_wh / a.neu_wh * 100.0), Some((Seite::Pc(Teil::Strom, 0), "Ansehen"))));
         }
     }
     if d.laufzeit > 7 * 86400 {
         v.push(Punkt(BLAU, format!("Windows läuft seit {}. Ein Neustart räumt oft auf.", dauer(d.laufzeit)), None));
     }
     if d.sensor_status == "treiber" {
-        v.push(Punkt(BLAU, "Für die genaue CPU-Temperatur fehlt der Sensortreiber".into(), Some((Seite::Sensoren, "Einrichten"))));
+        v.push(Punkt(BLAU, "Für die genaue CPU-Temperatur fehlt der Sensortreiber".into(), Some((Seite::Pc(Teil::Cpu, 0), "Einrichten"))));
     }
     if v.is_empty() {
         v.push(Punkt(GUT, "Alles in Ordnung. Rigly hat nichts Auffälliges gefunden.".into(), None));
@@ -176,7 +177,7 @@ impl SeiteLive {
                 r.col(|ui| heiss(ui, w.3 / 100.0, format!("{:.0} %", w.3)));
                 r.col(|ui| match w.4 {
                     Some(x) => heiss(ui, x / 30.0, if x < 0.05 { "0 W".into() } else { format!("{} W", zahl(x as f64, 1)) }),
-                    None => { leise(ui, "–").on_hover_text("Rigly kennt die CPU-Leistung noch nicht. Dafür unter „Sensoren & Zustand“ den Sensortreiber einrichten."); }
+                    None => { leise(ui, "–").on_hover_text("Rigly kennt die CPU-Leistung noch nicht. Dafür unter „Mein PC“, „CPU“ den Sensortreiber einrichten."); }
                 });
                 let a = r.response();
                 if a.clicked() || a.secondary_clicked() { self.gewaehlt = Some((p.pid, p.start)); }
@@ -237,7 +238,7 @@ impl SeiteLive {
             ui.label(fett(["Wer nutzt den Prozessor?", "Wer nutzt die Grafikkarte?", "Wer belegt den Arbeitsspeicher?", "Wer liest und schreibt?", "Wer braucht Strom?"][self.was], 16.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| leise(ui, "letzte 2 Minuten"));
         });
-        if v.is_empty() { leise(ui, if self.was == 4 && d.strom.programme.is_none() { "Rigly kennt die CPU-Leistung noch nicht. Dafür unter „Sensoren & Zustand“ den Sensortreiber einrichten." } else { "Gerade nutzt kein Programm etwas davon." }); }
+        if v.is_empty() { leise(ui, if self.was == 4 && d.strom.programme.is_none() { "Rigly kennt die CPU-Leistung noch nicht. Dafür unter „Mein PC“, „CPU“ den Sensortreiber einrichten." } else { "Gerade nutzt kein Programm etwas davon." }); }
         let max = v.first().map(|x| wert(x)).unwrap_or(1.0).max(0.001);
         let farbe = t[self.was].5;
         let mut ende = None;
@@ -271,114 +272,6 @@ impl SeiteLive {
             Ok(n) => g.sag(if n == 1 { "Prozess beendet.".to_string() } else { format!("{n} Prozesse beendet.") }, true),
             Err(e) => g.sag(e, false),
         });
-    }
-
-    pub fn sensoren(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        let d = sperre(&g.live.d).clone();
-        kopf(ui, "Sensoren & Zustand", "Temperaturen, Takt, Lüfter und SSD-Gesundheit.");
-        if d.sensor_status != "ok" {
-            let treiber = d.sensor_status == "treiber";
-            karte(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(fett(if treiber { "CPU-Sensoren freischalten" } else { "CPU-Sensoren" }, 16.0));
-                if treiber {
-                    leise(ui, "Windows gibt CPU-Temperatur und Lüfter nur über einen Treiber heraus. Rigly nutzt dafür PawnIO, das auch LibreHardwareMonitor verwendet. Die Einrichtung läuft einmalig über winget. Ohne den Treiber zeigt Rigly, falls vorhanden, nur einen groben Wert vom Mainboard.");
-                    if haupt(ui, "Sensortreiber einrichten").clicked() {
-                        g.frag("Sensortreiber PawnIO installieren?", "Es wird das Paket „namazso.PawnIO“ aus der winget-Quelle geladen und installiert. Das ist ein signierter Treiber, der beim Auslesen der Sensoren im Windows-Kern läuft. Du kannst ihn später unter „Deinstallieren“ wieder entfernen.", "Installieren", false, |g| {
-                            g.befehl("Sensortreiber einrichten", vec![crate::updates::winget("PawnIO installieren", &["install", "--id", "namazso.PawnIO", "-e", "--source", "winget"])]);
-                        });
-                    }
-                } else {
-                    leise(ui, if d.sensor_status.is_empty() { "Sensoren starten …" } else { &d.sensor_status });
-                }
-                if ui.button("Sensoren neu laden").clicked() { g.live.sensor_neu.store(true, std::sync::atomic::Ordering::Relaxed); }
-            });
-        }
-        ui.columns(2, |c| {
-            let ak = akzent(&c[0]);
-            karte(&mut c[0], |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| { ui.label(fett("Prozessor", 16.0)); ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(fett(format!("{}{}", if d.temp_grob && d.cpu_temp.is_some() { "ca. " } else { "" }, grad(d.cpu_temp)), 18.0))); });
-                kurve(ui, &[(&d.v.cpu, ak), (&d.v.cpu_temp, SCHLECHT)], 100.0, vec2(ui.available_width(), 90.0));
-                let s = schwach(ui);
-                ui.label(RichText::new("violett: Last in %   rot: Temperatur in °C, letzte 2 Minuten").size(12.0).color(s));
-                zeile(ui, "Modell", &d.cpu_name);
-                if d.mhz > 0 { zeile(ui, "Takt", format!("{} GHz", zahl(d.mhz as f64 / 1000.0, 2))); }
-                if let Some(w) = d.cpu_watt { zeile(ui, "Verbrauch", format!("{} W", zahl(w as f64, 1))); }
-                ui.add_space(4.0);
-                let n = d.kerne.len().max(1);
-                let sp = 8.min(n);
-                let voll = ui.available_width();
-                egui::Grid::new("kerne").spacing([6.0, 5.0]).show(ui, |ui| {
-                    let b = (voll - 6.0 * (sp as f32 - 1.0)) / sp as f32;
-                    for (i, k) in d.kerne.iter().enumerate() {
-                        let (r, a) = ui.allocate_exact_size(vec2(b.max(18.0), 24.0), Sense::hover());
-                        ui.painter().rect_filled(r, 4.0, ui.visuals().widgets.inactive.bg_fill);
-                        let h = r.height() * k / 100.0;
-                        ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - h), r.max), 4.0, ak.gamma_multiply(0.7));
-                        a.on_hover_text(format!("Kern {}: {k:.0} %", i + 1));
-                        if i % sp == sp - 1 { ui.end_row(); }
-                    }
-                });
-            });
-            let ui = &mut c[1];
-            for (i, x) in d.gpus.iter().enumerate() {
-                karte(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| { ui.add(Label::new(fett(&x.name, 16.0)).truncate()); ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(fett(grad(x.temp), 18.0))); });
-                    if let Some(v) = d.v.gpus.get(i) { kurve(ui, &[(&v.0, GUT), (&v.1, SCHLECHT)], 100.0, vec2(ui.available_width(), 90.0)); }
-                    zeile(ui, "Auslastung", format!("{:.0} %", x.last));
-                    if let Some(t) = x.takt { zeile(ui, "Takt", format!("{t} MHz")); }
-                    if let Some(w) = x.watt { zeile(ui, "Verbrauch", format!("{} W", zahl(w as f64, 1))); }
-                    if let Some((b, t)) = x.vram { zeile(ui, "Grafikspeicher", format!("{} von {}", gib(b), gib(t))); }
-                    if let Some(l) = x.luefter { zeile(ui, "Lüfter", format!("{l} %")); }
-                });
-            }
-        });
-        ui.columns(2, |c| {
-            for (i, s) in d.ssds.iter().enumerate() {
-                karte(&mut c[i % 2], |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.add(Label::new(fett(&s.name, 16.0)).truncate());
-                    });
-                    ui.horizontal(|ui| {
-                        if !s.art.is_empty() { marke(ui, &s.art, BLAU); }
-                        marke(ui, &gr_dez(s.groesse), BLAU);
-                        if s.warnung { marke(ui, "Warnung vom Laufwerk", SCHLECHT); }
-                    });
-                    if let Some(x) = s.gesund {
-                        ui.horizontal(|ui| { ui.label("Gesundheit"); ui.label(fett(format!("{x:.0} %"), 15.0)); });
-                        balken(ui, x / 100.0, ui.available_width(), 9.0, if x < 20.0 { SCHLECHT } else if x < 50.0 { MITTEL } else { GUT });
-                    } else {
-                        leise(ui, "Dieses Laufwerk gibt keine Restlebensdauer aus.");
-                    }
-                    if s.temp.is_some() { zeile(ui, "Temperatur", grad(s.temp)); }
-                    if let Some(x) = s.geschrieben { zeile(ui, "Geschrieben", gr_dez(x)); }
-                    if let Some(x) = s.gelesen { zeile(ui, "Gelesen", gr_dez(x)); }
-                    if let Some(x) = s.stunden { zeile(ui, "Betriebsstunden", format!("{x} h")); }
-                    if let Some(x) = s.starts { zeile(ui, "Einschaltvorgänge", x.to_string()); }
-                    if let Some(x) = s.fehler { zeile(ui, "Datenfehler", x.to_string()); }
-                });
-            }
-        });
-        if !d.sensoren.is_empty() {
-            karte(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.collapsing(fett(format!("Alle Sensorwerte ({})", d.sensoren.len()), 15.0), |ui| {
-                    egui::Grid::new("alle").num_columns(4).striped(true).spacing([24.0, 5.0]).show(ui, |ui| {
-                        for s in &d.sensoren {
-                            let (art, e, n) = match s.t.as_str() { "Temperature" => ("Temperatur", "°C", 1), "Fan" => ("Lüfter", "U/min", 0), "Power" => ("Leistung", "W", 1), "Clock" => ("Takt", "MHz", 0), "Voltage" => ("Spannung", "V", 3), "Load" => ("Last", "%", 0), "Control" => ("Regelung", "%", 0), "Data" => ("Daten", "GB", 1), "SmallData" => ("Daten", "MB", 0), x => (x, "", 1) };
-                            ui.label(&s.g);
-                            ui.label(&s.n);
-                            leise(ui, art);
-                            ui.label(format!("{} {e}", zahl(s.w as f64, n)));
-                            ui.end_row();
-                        }
-                    });
-                });
-            });
-        }
     }
 
     pub fn netzwerk(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {

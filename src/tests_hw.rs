@@ -1,5 +1,6 @@
 //! Tests: SSD-Geschwindigkeit, Arbeitsspeicher, Dauerlast, Latenz (DPC/ISR über die Windows-Kernelaufzeichnung).
 use crate::live::{Live, Volumen};
+use crate::mess::Teil;
 use crate::ui::*;
 use crate::util::*;
 use crate::Gemeinsam;
@@ -32,7 +33,7 @@ impl Puffer {
 impl Drop for Puffer { fn drop(&mut self) { unsafe { std::alloc::dealloc(self.0, self.1) } } }
 struct Weg(PathBuf);
 impl Drop for Weg { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
-fn ssd_test(v: Volumen, gross: u64, f: &Fortschritt) -> Erg<SsdErg> {
+pub fn ssd_test(v: Volumen, gross: u64, f: &Fortschritt) -> Erg<SsdErg> {
     use std::os::windows::fs::{FileExt, OpenOptionsExt};
     const M: u64 = 1 << 20;
     let frei = crate::live::volumen().into_iter().find(|x| x.pfad == v.pfad).map(|x| x.frei).unwrap_or(v.frei);
@@ -136,14 +137,14 @@ fn rechnen_kern() -> u64 {
 }
 #[target_feature(enable = "avx2,fma")]
 unsafe fn rechnen_avx() -> u64 { rechnen_kern() }
-fn rechnen() -> u64 {
+pub fn rechnen() -> u64 {
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") { unsafe { rechnen_avx() } } else { rechnen_kern() }
 }
 /// Was belastet wird und wann Schluss ist
 #[derive(Clone)]
 pub struct Plan { cpu: bool, gpu: Option<(usize, String)>, minuten: u32, limit: f32, limit_gpu: f32 }
 /// Warum die Grafikkarte gerade nicht belastet werden darf
-fn gpu_halt(d: &crate::live::Daten, i: usize, limit: f32) -> Option<String> {
+pub fn gpu_halt(d: &crate::live::Daten, i: usize, limit: f32) -> Option<String> {
     let Some(g) = d.gpus.get(i) else { return Some("Die Grafikkarte ist nicht mehr da".into()) };
     if d.akku.as_ref().is_some_and(|a| !a.netz) { return Some("Das Netzteil ist nicht angesteckt".into()); }
     match g.temp { None => Some("Die Karte liefert keine Temperatur".into()), Some(t) if t >= limit => Some(format!("Temperaturgrenze der Grafikkarte von {limit:.0} °C erreicht")), _ => None }
@@ -258,7 +259,7 @@ fn zuordnen(adr: &HashMap<u64, (f64, f64, u64)>, tr: &[(u64, String)]) -> Vec<Tr
     v.sort_by(|a, b| b.max.total_cmp(&a.max));
     v
 }
-fn recht(name: &str) {
+pub fn recht(name: &str) {
     use windows::Win32::Foundation::*;
     use windows::Win32::Security::*;
     use windows::Win32::System::Threading::*;
@@ -366,7 +367,7 @@ fn cpu_tempo(sek: f64, f: &Fortschritt) -> Erg<(f64, f64)> {
     Ok((alle, lauf(1, 0.5)?))
 }
 /// Arbeitsspeicher: Lesen und Kopieren in GB/s, Zugriffszeit in ns
-fn ram_tempo(f: &Fortschritt) -> Erg<(f64, f64, f64)> {
+pub fn ram_tempo(f: &Fortschritt) -> Erg<(f64, f64, f64)> {
     let n = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4).min(16);
     let st = 48 << 20 >> 3; // 48 MB je Faden, deutlich mehr als der Zwischenspeicher
     let mut a: Vec<u64> = vec![];
@@ -401,6 +402,8 @@ fn ram_tempo(f: &Fortschritt) -> Erg<(f64, f64, f64)> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Art { CpuTempo, CpuLast, GpuTempo, GpuLast, GpuSpeicher, RamTempo, RamFehler, SsdTempo, SsdZustand, AkkuZustand, Latenz, VolleLast }
 impl Art {
+    /// Zu welchem Bauteil in „Mein PC“ der Test gehört
+    pub fn teil(self) -> Teil { match self { Art::CpuTempo | Art::CpuLast => Teil::Cpu, Art::GpuTempo | Art::GpuLast | Art::GpuSpeicher => Teil::Gpu, Art::RamTempo | Art::RamFehler => Teil::Ram, Art::SsdTempo | Art::SsdZustand => Teil::Platten, Art::AkkuZustand => Teil::Strom, Art::Latenz | Art::VolleLast => Teil::Alle } }
     fn name(self) -> &'static str { match self { Art::CpuTempo => "Prozessor: Tempo", Art::CpuLast => "Prozessor: Dauerlast", Art::GpuTempo => "Grafikkarte: Tempo", Art::GpuLast => "Grafikkarte: Dauerlast", Art::GpuSpeicher => "Grafikspeicher", Art::RamTempo => "Arbeitsspeicher: Tempo", Art::RamFehler => "Arbeitsspeicher: Fehlersuche", Art::SsdTempo => "Laufwerk: Tempo", Art::SsdZustand => "Laufwerk: Zustand", Art::AkkuZustand => "Akku: Zustand", Art::Latenz => "Latenz", Art::VolleLast => "Volle Last" } }
     fn last(self) -> bool { matches!(self, Art::CpuLast | Art::GpuLast | Art::VolleLast) }
 }
@@ -455,7 +458,7 @@ pub struct SeiteTests {
     geladen: bool,
     fehler: Option<(String, String)>,
     zeigt: Option<TestErg>,
-    verlauf: bool,
+    pub verlauf: bool,
     optionen: bool,
     min: u32,
     ram_gb: f32,
@@ -557,7 +560,7 @@ impl SeiteTests {
         });
         self.lauf = Some(Lauf { art, ziel, job, start: Instant::now() });
     }
-    fn takt(&mut self, g: &mut Gemeinsam) {
+    pub fn takt(&mut self, g: &mut Gemeinsam) {
         if !self.geladen { self.geladen = true; if let Some(v) = std::fs::read(ablage()).ok().and_then(|b| serde_json::from_slice(&b).ok()) { self.alt = v; } }
         if let Some(r) = self.lauf.as_ref().and_then(|l| l.job.fertig()) {
             let l = self.lauf.take().unwrap();
@@ -582,26 +585,48 @@ impl SeiteTests {
         }
         if self.lauf.is_none() { if let Some(a) = self.wartet.pop_front() { self.starten(a, g); } }
     }
-    pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        self.takt(g);
+    pub fn frei(&self) -> bool { self.lauf.is_none() && self.wartet.is_empty() }
+    /// Alle Tests nacheinander einreihen
+    pub fn alles(&mut self, d: &crate::live::Daten) {
+        if !self.frei() { return; }
+        let gn = d.gpus.iter().find(|x| x.nvidia).or(d.gpus.first()).map(|x| x.name.clone());
+        let mut los: Vec<Auftrag> = vec![(Art::CpuTempo, String::new()), (Art::RamTempo, String::new()), (Art::RamFehler, String::new())];
+        for v in d.volumen.iter().take(2) { los.push((Art::SsdTempo, v.pfad.clone())); los.push((Art::SsdZustand, v.pfad.clone())); }
+        if let Some(n) = &gn { los.push((Art::GpuTempo, n.clone())); if d.gpus.iter().any(|x| &x.name == n && x.vram.is_some()) { los.push((Art::GpuSpeicher, n.clone())); } }
+        if d.akku.is_some() { los.push((Art::AkkuZustand, String::new())); }
+        los.push((Art::VolleLast, String::new()));
+        los.push((Art::Latenz, String::new()));
+        self.runde = Some((los.len(), vec![]));
+        self.wartet.extend(los);
+    }
+    /// Die neuesten Ergebnisse eines Bauteils in Worten
+    pub fn letzte(&self, t: Teil) -> Vec<String> {
+        let mut v: Vec<(Art, String)> = vec![];
+        let mut aus = vec![];
+        for e in self.alt.iter().rev() {
+            let Some(a) = e.art.filter(|a| a.teil() == t) else { continue };
+            if v.contains(&(a, e.ziel.clone())) { continue; }
+            v.push((a, e.ziel.clone()));
+            let tag: Vec<&str> = e.zeit.split(' ').next().unwrap_or("").split('-').collect();
+            aus.push(format!("{}{}: {}{}{}", a.name().split(": ").last().unwrap_or(""), if e.ziel.len() == 3 { format!(" {}", &e.ziel[..2]) } else { String::new() }, e.kurz, e.details.iter().find(|d| d.0 == "Vergleich").map(|d| format!(", {}", d.1)).unwrap_or_default(), if tag.len() == 3 { format!(" ({}.{}.)", tag[2], tag[1]) } else { String::new() }));
+            if aus.len() == 4 { break; }
+        }
+        aus
+    }
+    /// Tests für das ganze System auf der Startseite von „Mein PC“
+    pub fn gesamt(&mut self, ui: &mut Ui, d: &crate::live::Daten) {
+        let (frei, mut los) = (self.frei(), vec![]);
+        self.kacheln(ui, d, None, frei, &mut los, Teil::Alle);
+        self.wartet.extend(los);
+    }
+    pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam, teil: Option<Teil>) {
         let d = sperre(&g.live.d).clone();
-        let frei = self.lauf.is_none() && self.wartet.is_empty();
+        let frei = self.frei();
         let gn = d.gpus.iter().find(|x| x.nvidia).or(d.gpus.first()).map(|x| x.name.clone());
         let mut los: Vec<Auftrag> = vec![];
-        kopf_mit(ui, "Tests & Benchmarks", "Deine Hardware auf einen Blick. Alles lässt sich direkt hier testen.", |ui| {
-            if haupt_an(ui, frei, "Alles testen, etwa 10 Min.").on_hover_text("Tempo, Fehlersuche, 3 Minuten volle Last und Latenz nacheinander").clicked() {
-                los.push((Art::CpuTempo, String::new()));
-                los.push((Art::RamTempo, String::new()));
-                los.push((Art::RamFehler, String::new()));
-                for v in d.volumen.iter().take(2) { los.push((Art::SsdTempo, v.pfad.clone())); los.push((Art::SsdZustand, v.pfad.clone())); }
-                if let Some(n) = &gn { los.push((Art::GpuTempo, n.clone())); if d.gpus.iter().any(|x| &x.name == n && x.vram.is_some()) { los.push((Art::GpuSpeicher, n.clone())); } }
-                if d.akku.is_some() { los.push((Art::AkkuZustand, String::new())); }
-                los.push((Art::VolleLast, String::new()));
-                los.push((Art::Latenz, String::new()));
-                self.runde = Some((los.len(), vec![]));
-            }
-            if ui.button("Frühere Ergebnisse").clicked() { self.verlauf = !self.verlauf; }
-            if ui.button("Dauer …").clicked() { self.optionen = !self.optionen; }
+        ui.horizontal(|ui| {
+            if ui.button("Dauer und Umfang …").clicked() { self.optionen = !self.optionen; }
+            if ui.button(if self.verlauf { "Frühere ausblenden" } else { "Frühere Ergebnisse" }).clicked() { self.verlauf = !self.verlauf; }
         });
         if self.optionen { karte(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -613,13 +638,14 @@ impl SeiteTests {
             if ui.button("Arbeitsspeicher beim Neustart gründlich prüfen …").on_hover_text("Öffnet die Windows-Speicherdiagnose").clicked() { let _ = still(sys32("mdsched.exe")).spawn(); }
         }); }
         self.laufend(ui, &d, g);
-        self.ergebnis(ui);
-        if self.verlauf { self.fruehere(ui); }
-        self.kacheln(ui, &d, gn, frei, &mut los);
+        self.ergebnis(ui, teil);
+        if self.verlauf { self.fruehere(ui, teil); }
+        self.kacheln(ui, &d, gn, frei, &mut los, teil.unwrap_or(Teil::Alle));
         self.wartet.extend(los);
         if self.lauf.is_some() { ui.ctx().request_repaint_after(Duration::from_millis(200)); }
     }
-    fn laufend(&mut self, ui: &mut Ui, d: &crate::live::Daten, g: &Gemeinsam) {
+    pub fn laufend(&mut self, ui: &mut Ui, d: &crate::live::Daten, g: &Gemeinsam) {
+        if self.lauf.is_some() { ui.ctx().request_repaint_after(Duration::from_millis(200)); }
         let Some(l) = &self.lauf else { return };
         let c = akzent(ui);
         Frame::new().fill(kartenfarbe(ui)).stroke(Stroke::new(2.0, c)).corner_radius(11).inner_margin(Margin::same(14)).show(ui, |ui| {
@@ -644,7 +670,7 @@ impl SeiteTests {
                 else { let mut v = vec![("Prozessor", o(d.cpu_temp.map(|t| format!("{t:.0} °C")))), ("Leistung", o(d.cpu_watt.map(|w| format!("{w:.0} W")))), ("Takt", if d.mhz > 0 { format!("{} GHz", zahl(d.mhz as f64 / 1000.0, 2)) } else { "–".into() })]; if l.art == Art::VolleLast { v.push(("Grafikkarte", o(k.and_then(|k| k.temp).map(|t| format!("{t:.0} °C"))))); } else { v.push(("Auslastung", format!("{:.0} %", d.cpu))); } v };
             let b = spaltenbreite(ui, 4);
             ui.horizontal(|ui| for (t, x) in &w { wert(ui, b, t, x); });
-            if l.art == Art::CpuLast && d.cpu_temp.is_none() { hinweis(ui, MITTEL, "Rigly sieht gerade keine CPU-Temperatur und kann deshalb nicht bei Hitze abbrechen. Der Prozessor schützt sich zwar selbst, besser ist es, zuerst unter „Sensoren & Zustand“ den Sensortreiber einzurichten."); }
+            if l.art == Art::CpuLast && d.cpu_temp.is_none() { hinweis(ui, MITTEL, "Rigly sieht gerade keine CPU-Temperatur und kann deshalb nicht bei Hitze abbrechen. Der Prozessor schützt sich zwar selbst, besser ist es, zuerst unter „Mein PC“, „CPU“ den Sensortreiber einzurichten."); }
             let leer = Default::default();
             let (last, temp) = if grafik { d.v.gpus.get(gi).map(|x| (&x.0, &x.1)).unwrap_or((&leer, &leer)) } else { (&d.v.cpu, &d.v.cpu_temp) };
             kurve(ui, &[(last, BLAU), (temp, SCHLECHT)], 110.0, vec2(ui.available_width(), 100.0));
@@ -652,7 +678,8 @@ impl SeiteTests {
         });
         ui.add_space(4.0);
     }
-    fn ergebnis(&mut self, ui: &mut Ui) {
+    /// Auf einer Bauteil-Seite nur, was dazu gehört
+    pub fn ergebnis(&mut self, ui: &mut Ui, teil: Option<Teil>) {
         if let Some((n, e)) = &self.fehler { fehler(ui, &format!("{n}: {e}")); }
         let fertig = self.runde.is_some() && self.lauf.is_none() && self.wartet.is_empty();
         let mut zu = false;
@@ -667,20 +694,20 @@ impl SeiteTests {
         }
         if zu || self.runde.as_ref().is_some_and(|r| fertig && r.1.is_empty()) { self.runde = None; }
         let mut zu = false;
-        if let Some(e) = &self.zeigt { karte(ui, |ui| {
+        if let Some(e) = self.zeigt.as_ref().filter(|e| teil.is_none() || e.art.map(|a| a.teil()) == teil) { karte(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| { let (t, c) = stufe_text(e.stufe); ui.label(fett(e.art.map(|a| a.name()).unwrap_or(""), 16.0)); marke(ui, t, c); leise(ui, &e.kurz); ui.with_layout(Layout::right_to_left(Align::Center), |ui| if ui.button("Schließen").clicked() { zu = true; }); });
             for (n, w) in &e.details { zeile(ui, n, w); }
         }); ui.add_space(4.0); }
         if zu { self.zeigt = None; }
     }
-    fn fruehere(&mut self, ui: &mut Ui) {
+    pub fn fruehere(&mut self, ui: &mut Ui, teil: Option<Teil>) {
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(fett("Frühere Ergebnisse", 16.0));
             if self.alt.is_empty() { leise(ui, "Noch keine. Sobald ein Test fertig ist, steht er hier."); }
             let mut z = None;
-            ScrollArea::vertical().max_height(230.0).auto_shrink([false, true]).show(ui, |ui| Grid::new("alt").num_columns(4).striped(true).spacing([24.0, 6.0]).show(ui, |ui| for e in self.alt.iter().rev().take(150) {
+            ScrollArea::vertical().max_height(230.0).auto_shrink([false, true]).show(ui, |ui| Grid::new("alt").num_columns(4).striped(true).spacing([24.0, 6.0]).show(ui, |ui| for e in self.alt.iter().rev().filter(|e| teil.is_none() || e.art.map(|a| a.teil()) == teil).take(150) {
                 leise(ui, e.zeit.get(..16).unwrap_or(&e.zeit).replacen('.', ":", 1));
                 if ui.add(Label::new(e.art.map(|a| a.name()).unwrap_or("")).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() { z = Some(e.clone()); }
                 let (t, c) = stufe_text(e.stufe); marke(ui, t, c);
@@ -691,7 +718,7 @@ impl SeiteTests {
         });
         ui.add_space(4.0);
     }
-    fn kacheln(&mut self, ui: &mut Ui, d: &crate::live::Daten, gn: Option<String>, frei: bool, los: &mut Vec<Auftrag>) {
+    fn kacheln(&mut self, ui: &mut Ui, d: &crate::live::Daten, gn: Option<String>, frei: bool, los: &mut Vec<Auftrag>, teil: Teil) {
         struct K { b: Bild, t: String, u: String, ziel: String, z: Vec<String>, k: Vec<(&'static str, Art)> }
         let mut v = vec![K { b: Bild::Cpu, t: "Prozessor".into(), u: d.cpu_name.clone(), ziel: String::new(), z: vec![], k: vec![("Tempo", Art::CpuTempo), ("Dauerlast", Art::CpuLast)] }];
         for g in d.gpus.iter().filter(|g| Some(&g.name) == gn.as_ref()).chain(d.gpus.iter().filter(|g| Some(&g.name) != gn.as_ref())) { let mut k = vec![("Tempo", Art::GpuTempo), ("Dauerlast", Art::GpuLast)]; if g.nvidia { k.push(("Speicher", Art::GpuSpeicher)); } v.push(K { b: Bild::Gpu, t: "Grafikkarte".into(), u: g.name.clone(), ziel: g.name.clone(), z: vec![], k }); }
@@ -699,10 +726,12 @@ impl SeiteTests {
         for (i, x) in d.volumen.iter().enumerate() { let s = if d.ssds.len() == 1 { d.ssds.first() } else { d.ssds.get(i) }; v.push(K { b: if s.is_none_or(|s| s.art == "NVMe") { Bild::Nvme } else if s.is_some_and(|s| s.art == "USB") { Bild::Stick } else { Bild::Ssd }, t: format!("Laufwerk ({})", x.pfad.trim_end_matches('\\')), u: format!("{}{}", if x.name.is_empty() { String::new() } else { format!("{}, ", x.name) }, gr(x.ges)), ziel: x.pfad.clone(), z: vec![], k: vec![("Tempo", Art::SsdTempo), ("Zustand", Art::SsdZustand)] }); }
         if let Some(a) = &d.akku { v.push(K { b: Bild::Akku, t: "Akku".into(), u: format!("{} Wh{}", zahl(a.neu_wh as f64, 0), a.zyklen.map(|z| format!(", {z} Ladezyklen")).unwrap_or_default()), ziel: String::new(), z: if a.neu_wh > 0.0 { vec![format!("Noch {:.0} % der ursprünglichen Kapazität", a.jetzt_wh / a.neu_wh * 100.0)] } else { vec![] }, k: vec![("Zustand", Art::AkkuZustand)] }); }
         v.push(K { b: Bild::Laptop, t: "Gesamtsystem".into(), u: "Prozessor und Grafikkarte zusammen".into(), ziel: String::new(), z: vec![], k: vec![("Latenz", Art::Latenz), ("Volle Last", Art::VolleLast)] });
-        let b = spaltenbreite(ui, 3);
+        v.retain(|k| k.k[0].1.teil() == teil);
+        let b = spaltenbreite(ui, if teil == Teil::Alle { 2 } else { 3 });
+        let hoch = if teil == Teil::Alle { 206.0 } else { 232.0 };
         for reihe in v.chunks(3) { ui.horizontal(|ui| for k in reihe {
             let laeuft = self.lauf.as_ref().filter(|l| l.ziel == k.ziel && k.k.iter().any(|x| x.1 == l.art)).map(|l| l.art);
-            let (r, _) = ui.allocate_exact_size(vec2(b, 232.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(b, hoch), Sense::hover());
             let ak = akzent(ui);
             let st = if laeuft.is_some() { Stroke::new(2.0, ak) } else { ui.visuals().widgets.noninteractive.bg_stroke };
             ui.painter().rect(r, 11.0, kartenfarbe(ui), st, StrokeKind::Inside);
@@ -728,7 +757,7 @@ impl SeiteTests {
                 if kn.clicked() { self.runde = None; los.push((*a, k.ziel.clone())); }
             }
         }); }
-        leise(ui, "Die Punkte sind nur mit deinen eigenen früheren Werten vergleichbar, nicht mit anderen Programmen.");
+        if teil != Teil::Alle { leise(ui, "Die Punkte sind nur mit deinen eigenen früheren Werten vergleichbar, nicht mit anderen Programmen."); }
     }
 }
 fn stufe_text(s: u8) -> (&'static str, Color32) { match s { 0 => ("alles gut", GUT), 1 => ("auffällig", MITTEL), _ => ("Fehler", SCHLECHT) } }
@@ -796,13 +825,13 @@ mod tests {
         let d = |t, netz| Daten { gpus: vec![Gpu { temp: t, ..Default::default() }], akku: Some(Akku { netz, ..Default::default() }), ..Default::default() };
         assert!(gpu_halt(&d(Some(60.0), true), 0, 87.0).is_none());
         for (x, i) in [(d(None, true), 0), (d(Some(60.0), false), 0), (d(Some(87.0), true), 0), (d(Some(60.0), true), 1)] { assert!(gpu_halt(&x, i, 87.0).is_some()); }
-        let live = Live { d: Arc::new(Mutex::new(d(None, true))), sensor_neu: Default::default() };
+        let live = Live { d: Arc::new(Mutex::new(d(None, true))), sensor_neu: Default::default(), werte_neu: Default::default() };
         assert!(stress(live, Plan { cpu: false, gpu: Some((0, "x".into())), minuten: 1, limit: 90.0, limit_gpu: 87.0 }, &Fortschritt::neu()).is_err());
         assert_eq!(vram_frei(&Gpu { vram: Some((2 << 30, 8 << 30)), ..Default::default() }).unwrap(), 5.3);
     }
     #[test]
     fn stress_bricht_bei_hitze_ab() {
-        let live = Live { d: Default::default(), sensor_neu: Default::default() };
+        let live = Live { d: Default::default(), sensor_neu: Default::default(), werte_neu: Default::default() };
         let l2 = live.clone();
         std::thread::spawn(move || for i in 0..40 { { let mut d = sperre(&l2.d); d.takt = i; d.cpu_temp = Some(60.0 + i as f32 * 5.0); } std::thread::sleep(Duration::from_millis(200)); });
         let e = stress(live, Plan { cpu: true, gpu: None, minuten: 1, limit: 90.0, limit_gpu: 87.0 }, &Fortschritt::neu()).unwrap();

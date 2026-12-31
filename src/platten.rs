@@ -464,7 +464,7 @@ impl SeitePlatten {
     }
     pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         self.takt(ui, g);
-        kopf(ui, "Datenträgerverwaltung", "Laufwerk antippen, dann prüfen, einteilen, formatieren oder löschen.");
+        leise(ui, "Laufwerk antippen, dann prüfen, einteilen, formatieren oder löschen.");
         if let Some(f) = &self.v.fehler { fehler(ui, f); }
         let v = self.v.da.clone().unwrap_or_default();
         if v.is_empty() { if self.v.laeuft() { ui.horizontal(|ui| { ui.spinner(); ui.label("Laufwerke werden gelesen …"); }); } return; }

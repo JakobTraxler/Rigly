@@ -92,7 +92,7 @@ pub fn fett(t: impl Into<String>, g: f32) -> RichText {
 
 // ------------------------------------------------------------------ Symbole (selbst gezeichnet, 24er-Raster)
 #[derive(Clone, Copy, PartialEq)]
-pub enum Sym { Haus, Hoch, Prozesse, Sensor, Chip, Paket, Update, Start, Platte, Doppelt, Registry, Schluessel, Schild, Blitz, Netz, Test, Zahnrad, Akku, Kuchen, Info, Blatt, Waage, Foto, Video, Fenster, Wolke, Dokument, Uhr, Muell, Punkte, Ziel, Ordner, Kreuz, Haken, Drehen, Warnung, Ton, Funk, Usb, Bluetooth, Tastatur, Stift, Spalten, Raster, Schloss }
+pub enum Sym { Haus, Hoch, Prozesse, Chip, Paket, Update, Start, Platte, Registry, Schluessel, Schild, Blitz, Netz, Test, Zahnrad, Akku, Kuchen, Info, Blatt, Waage, Foto, Video, Fenster, Wolke, Dokument, Uhr, Muell, Punkte, Ziel, Ordner, Kreuz, Haken, Drehen, Warnung, Ton, Funk, Usb, Bluetooth, Tastatur, Stift, Spalten, Raster, Schloss }
 fn bogen(x: f32, y: f32, r: f32, von: f32, bis: f32) -> Vec<(f32, f32)> {
     (0..=24).map(|i| { let w = (von + (bis - von) * i as f32 / 24.0).to_radians(); (x + r * w.cos(), y + r * w.sin()) }).collect()
 }
@@ -111,14 +111,12 @@ pub fn symbol(p: &Painter, r: Rect, s: Sym, c: Color32) {
     match s {
         Sym::Haus => { l(&[(3., 11.), (12., 3.), (21., 11.)]); l(&[(5., 9.5), (5., 21.), (19., 21.), (19., 9.5)]); l(&[(10., 21.), (10., 14.), (14., 14.), (14., 21.)]); }
         Sym::Prozesse => { l(&[(2., 13.), (7., 13.), (10., 4.), (14., 20.), (17., 13.), (22., 13.)]); }
-        Sym::Sensor => { l(&[(9., 14.), (9., 5.), (10., 3.), (12., 2.5), (14., 3.), (15., 5.), (15., 14.)]); k(12., 17.5, 4.5); l(&[(12., 9.), (12., 16.)]); }
         Sym::Chip => { b(6., 6., 12., 12.); b(10., 10., 4., 4.); for i in [9., 15.] { l(&[(i, 6.), (i, 2.5)]); l(&[(i, 18.), (i, 21.5)]); l(&[(6., i), (2.5, i)]); l(&[(18., i), (21.5, i)]); } }
         Sym::Paket => { l(&[(12., 2.5), (21., 7.), (21., 17.), (12., 21.5), (3., 17.), (3., 7.), (12., 2.5)]); l(&[(3., 7.), (12., 11.5), (21., 7.)]); l(&[(12., 11.5), (12., 21.5)]); }
         Sym::Update => { l(&[(12., 3.), (12., 15.)]); l(&[(7., 10.), (12., 15.), (17., 10.)]); l(&[(4., 16.), (4., 21.), (20., 21.), (20., 16.)]); }
         Sym::Hoch => { l(&[(12., 3.), (12., 15.)]); l(&[(7., 8.), (12., 3.), (17., 8.)]); l(&[(4., 16.), (4., 21.), (20., 21.), (20., 16.)]); }
         Sym::Start => { k(12., 12., 9.5); l(&[(10., 8.), (16., 12.), (10., 16.), (10., 8.)]); }
         Sym::Platte => { b(3., 5., 18., 14.); l(&[(3., 14.), (21., 14.)]); k(17., 16.6, 0.7); l(&[(6., 16.6), (11., 16.6)]); }
-        Sym::Doppelt => { b(8., 8., 13., 13.); l(&[(5., 16.), (3., 16.), (3., 3.), (16., 3.), (16., 5.)]); }
         Sym::Registry => { b(3., 3., 7., 7.); b(14., 3., 7., 7.); b(3., 14., 7., 7.); l(&[(14., 17.5), (21., 17.5)]); l(&[(17.5, 14.), (17.5, 21.)]); }
         Sym::Schluessel => { l(&[(14., 6.5), (17.5, 3.), (20., 3.2), (17., 6.2), (17.8, 7.), (20.8, 4.), (21., 7.), (18., 10.), (15.5, 10.), (6., 20.), (4., 20.), (4., 18.), (14., 8.5), (14., 6.5)]); }
         Sym::Schild => { l(&[(12., 2.5), (20., 5.5), (20., 12.), (17., 18.), (12., 21.5), (7., 18.), (4., 12.), (4., 5.5), (12., 2.5)]); l(&[(8.5, 12.), (11., 14.5), (15.5, 9.)]); }
@@ -272,7 +270,7 @@ pub fn kopf_mit(ui: &mut Ui, t: &str, u: &str, rechts: impl FnOnce(&mut Ui)) {
 
 // ------------------------------------------------------------------ Hardware-Bilder (selbst gezeichnet)
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Bild { Nvme, Ssd, Hdd, Stick, Sd, Cpu, Gpu, Ram, Akku, Laptop, Mainboard }
+pub enum Bild { Nvme, Ssd, Hdd, Stick, Sd, Cpu, Gpu, Ram, Akku, Laptop, Mainboard, Schirm }
 /// Zeichnet ein Bild in die Mitte von `r`. Raster 120 x 72.
 pub fn bild(p: &Painter, r: Rect, b: Bild) {
     let s = (r.width() / 120.0).min(r.height() / 72.0);
@@ -296,6 +294,7 @@ pub fn bild(p: &Painter, r: Rect, b: Bild) {
         Bild::Ram => { k(4., 18., 112., 34., 3., GRUEN); for i in 0..4 { k(12. + i as f32 * 26., 24., 18., 18., 2., DUNKEL); } for i in 0..20 { if i != 11 { k(8. + i as f32 * 5.2, 50., 3.4, 7., 0.5, GOLD); } } }
         Bild::Akku => { k(14., 16., 84., 40., 7., DUNKEL); k(98., 28., 7., 16., 2., (120, 124, 142)); k(21., 23., 70., 26., 4., (46, 160, 97)); p.add(Shape::convex_polygon([(60., 24.), (47., 38.), (56., 38.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::WHITE, Stroke::NONE)); p.add(Shape::convex_polygon([(52., 48.), (65., 34.), (56., 34.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::WHITE, Stroke::NONE)); }
         Bild::Laptop => { k(24., 6., 72., 48., 4., DUNKEL); k(29., 11., 62., 38., 2., (232, 226, 252)); let q = [(33., 32.), (46., 32.), (52., 18.), (60., 43.), (67., 27.), (72., 32.), (87., 32.)]; for w in q.windows(2) { li(w[0], w[1], 2.5, VIO); } p.add(Shape::convex_polygon([(20., 56.), (100., 56.), (112., 66.), (8., 66.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::from_rgb(130, 134, 152), Stroke::NONE)); }
+        Bild::Schirm => { k(16., 4., 88., 54., 5., DUNKEL); k(21., 9., 78., 44., 2., (127, 180, 234)); p.add(Shape::convex_polygon([(21., 53.), (21., 44.), (43., 26.), (62., 44.), (62., 53.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::from_rgb(75, 47, 168), Stroke::NONE)); p.add(Shape::convex_polygon([(52., 53.), (72., 30.), (99., 50.), (99., 53.)].iter().map(|q| o + vec2(q.0, q.1) * s).collect(), Color32::from_rgb(103, 76, 196), Stroke::NONE)); k(52., 58., 16., 7., 0., (120, 124, 142)); k(42., 64., 36., 4., 2., (120, 124, 142)); }
         Bild::Mainboard => { k(26., 2., 68., 68., 4., GRUEN); k(34., 12., 24., 24., 2., HELL); for i in 0..3 { k(66. + i as f32 * 8., 8., 4., 34., 1., DUNKEL); } k(32., 46., 46., 5., 1., DUNKEL); k(32., 56., 34., 5., 1., DUNKEL); kr(84., 58., 5., (196, 199, 212)); }
     }
 }

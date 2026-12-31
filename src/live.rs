@@ -39,6 +39,16 @@ pub struct Gpu {
     pub nvidia: bool,
     /// Karte wird im Akkubetrieb in Ruhe gelassen
     pub schlaf: bool,
+    /// Kennung in den Leistungsindikatoren
+    pub schluessel: String,
+    pub gemeinsam: Option<u64>,
+    /// Last je Einheit: 3D, Video, Kopieren
+    pub einheiten: Vec<(String, f32)>,
+    /// weitere Messwerte: Gruppe, Name, Einheit, Nachkommastellen, Wert
+    pub mehr: Vec<(&'static str, String, &'static str, usize, f32)>,
+    pub info: Vec<(String, String)>,
+    /// warum die Karte gerade nicht höher taktet
+    pub bremst: Vec<&'static str>,
 }
 #[derive(Clone, Default)]
 pub struct Akku {
@@ -66,6 +76,7 @@ pub struct Ssd {
     pub starts: Option<u64>,
     pub fehler: Option<u64>,
     pub warnung: bool,
+    pub mehr: Vec<(String, String)>,
 }
 #[derive(Clone, Default, serde::Deserialize)]
 pub struct Sensor {
@@ -104,6 +115,9 @@ pub struct Verlauf {
     pub cpu_temp: VecDeque<f32>,
     /// je Karte: Last und Temperatur
     pub gpus: Vec<(VecDeque<f32>, VecDeque<f32>)>,
+    /// alle Laufwerke zusammen, Byte je Sekunde
+    pub lesen: VecDeque<f32>,
+    pub schreiben: VecDeque<f32>,
     pub rein: VecDeque<f32>,
     pub raus: VecDeque<f32>,
     /// Leistung in Watt: Laden, Verbrauch, Eingang
@@ -143,17 +157,28 @@ pub struct Daten {
     pub netze: Vec<Netz>,
     pub volumen: Vec<Volumen>,
     pub laufzeit: u64,
+    pub ram: crate::mess::RamLage,
+    pub platten: Vec<crate::mess::Tempo>,
+    pub kern_mhz: Vec<u32>,
+    pub kern_schnell: Vec<bool>,
+    /// erlaubte Leistung des Prozessors in Prozent
+    pub limit: Option<f32>,
+    /// Lüfter laut Laptop-Hersteller in U/min
+    pub luefter: Vec<f32>,
+    pub werte: Arc<Vec<crate::mess::Stat>>,
     pub v: Verlauf,
 }
 #[derive(Clone)]
 pub struct Live {
     pub d: Arc<Mutex<Daten>>,
     pub sensor_neu: Arc<AtomicBool>,
+    /// niedrigste und höchste Werte neu beginnen
+    pub werte_neu: Arc<AtomicBool>,
 }
 
 impl Live {
     pub fn start(ctx: eframe::egui::Context) -> Self {
-        let l = Live { d: Default::default(), sensor_neu: Arc::new(AtomicBool::new(true)) };
+        let l = Live { d: Default::default(), sensor_neu: Arc::new(AtomicBool::new(true)), werte_neu: Default::default() };
         #[cfg(feature = "demo")]
         {
             *sperre(&l.d) = crate::demo::daten();
@@ -183,6 +208,8 @@ impl Live {
         let mut zaehler = crate::hw::Energiezaehler::neu();
         let mut lerner = Lerner::neu();
         let mut verteiler = crate::strom::Verteiler::default();
+        let mut zusatz = crate::mess::Zusatz::neu();
+        let arten = crate::mess::kernarten();
         let mut waechter = crate::strom::UsbWaechter::default();
         let mut ruhe = VecDeque::new();
         let nv = crate::hw::karten().into_iter().find(|k| k.nvidia).map(|k| k.schluessel).unwrap_or_default();
@@ -224,7 +251,8 @@ impl Live {
                 }
             }).collect();
             alt_zeit = sys.processes().values().map(|p| ((p.pid().as_u32(), p.start_time()), p.accumulated_cpu_time())).collect();
-            let gpus = gpu.lesen(&gl);
+            let mut gpus = gpu.lesen(&gl);
+            for g in &mut gpus { if let Some(e) = last.1.get(&g.schluessel) { g.einheiten = e.clone(); } }
             let akku = if i % 2 == 0 { Some(crate::hw::akku()) } else { None };
             let ssds = if i % 15 == 0 { Some(crate::hw::ssds()) } else { None };
             let vol = if i % 10 == 0 { Some(volumen()) } else { None };
@@ -282,6 +310,9 @@ impl Live {
                     dazu(&mut d.v.verbrauch, b.verbrauch.unwrap_or(0.0));
                     dazu(&mut d.v.eingang, b.eingang.unwrap_or(0.0));
                 }
+                d.kern_schnell = if arten.len() == d.kerne.len() { arten.clone() } else { vec![] };
+                d.luefter = d.sensoren.iter().filter(|s| s.a == "Lenovo" && s.t == "Fan").map(|s| s.w).collect();
+                d.sensoren.retain(|s| s.a != "Lenovo");
                 let gw = d.gpus.iter().filter(|g| g.nvidia).filter_map(|g| g.watt).reduce(|a, b| a + b);
                 d.strom = verteiler.schritt(&mut prozesse, d.cpu_watt, gw, d.bilanz.verbrauch);
                 d.prozesse = prozesse;
@@ -302,6 +333,15 @@ impl Live {
                 if let Some(t) = ct {
                     dazu(&mut d.v.cpu_temp, t);
                 }
+                let z = &mut *d;
+                zusatz.lesen(z);
+                let (l, s) = z.platten.iter().fold((0.0, 0.0), |a, p| (a.0 + p.lesen as f32, a.1 + p.schreiben as f32));
+                dazu(&mut z.v.lesen, l);
+                dazu(&mut z.v.schreiben, s);
+                let neu = crate::mess::sammeln(z);
+                let w = Arc::make_mut(&mut z.werte);
+                if self.werte_neu.swap(false, Relaxed) { w.clear(); }
+                crate::mess::eintragen(w, neu);
             }
             ctx.request_repaint();
             i += 1;

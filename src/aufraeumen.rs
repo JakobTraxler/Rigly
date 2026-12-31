@@ -334,6 +334,15 @@ pub fn doppelte(ordner: &[PathBuf], min: u64, f: &Fortschritt) -> Erg<(Vec<Grupp
     Ok((aus, cloud))
 }
 /// Löscht nur, wenn von jeder Gruppe nachweislich eine unveränderte Kopie übrig bleibt.
+/// Alle sichtbaren Kopien auswählen, das älteste oder neueste Exemplar behalten. `dateien` ist nach Alter sortiert.
+fn waehlen(g: &mut Gruppe, aelteste: bool, sicht: &dyn Fn(&Gruppe, usize) -> bool) {
+    let n = g.dateien.len();
+    let s: Vec<bool> = (0..n).map(|i| sicht(g, i)).collect();
+    if !s.contains(&true) { return; }
+    for i in 0..n { g.dateien[i].1 = s[i] && i != if aelteste { 0 } else { n - 1 }; }
+}
+/// Nie alle Exemplare einer Datei auswählen: sonst bleibt das älteste
+fn eine_lassen(g: &mut Gruppe) { if g.dateien.iter().all(|d| d.1) { if let Some(d) = g.dateien.first_mut() { d.1 = false; } } }
 pub fn doppelte_weg(v: Vec<Gruppe>) -> Erg<String> {
     let mut weg = vec![];
     let (mut frei, mut aus) = (0, 0);
@@ -434,6 +443,10 @@ fn registry_suchen(f: &Fortschritt) -> Erg<Vec<Fund>> {
 pub struct SeiteAufraeumen {
     /// 0 Übersicht, 1 Aufräumen, 2 große Dateien, 3 Downloads
     pub ansicht: usize,
+    /// Seite Speicherverwaltung: Speicher oder doppelte Dateien
+    pub reiter: usize,
+    dopsuche: String,
+    dopletzte: Option<usize>,
     pub liste: bool,
     unter: Option<PathBuf>,
     zeichnen: HashMap<String, (u64, [u64; 10])>,
@@ -713,7 +726,7 @@ impl SeiteAufraeumen {
         if !self.kat.laeuft() || !v.is_empty() { self.kat.da = Some(v); }
     }
     pub fn doppelte(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
-        kopf(ui, "Doppelte Dateien", "Vergleicht den Inhalt, nicht nur den Namen. Durchsucht werden nur die Ordner, die du hinzufügst.");
+        leise(ui, "Vergleicht den Inhalt, nicht nur den Namen. Durchsucht werden nur die Ordner, die du hinzufügst.");
         const MIN: [(u64, &str); 4] = [(1, "alle Größen"), (1_000_000, "ab 1 MB"), (10_000_000, "ab 10 MB"), (100_000_000, "ab 100 MB")];
         self.dop.pruef();
         if self.fertig(g) { if let Some((v, _)) = &mut self.dop.da { for x in v.iter_mut() { x.dateien.retain(|d| d.0.pfad.exists()); x.dateien.iter_mut().for_each(|d| d.1 = false); } v.retain(|x| x.dateien.len() > 1); } }
@@ -734,28 +747,51 @@ impl SeiteAufraeumen {
         let n: usize = v.iter().map(|g| g.dateien.iter().filter(|d| d.1).count()).sum();
         ui.horizontal(|ui| {
             leise(ui, format!("{} Gruppen, bis zu {} doppelt", v.len(), gr(v.iter().map(|g| g.groesse * (g.dateien.len() as u64 - 1)).sum())));
-            if ui.button("Älteste behalten").clicked() { for g in v.iter_mut() { for (i, d) in g.dateien.iter_mut().enumerate() { d.1 = i > 0; } } }
-            if ui.button("Neueste behalten").clicked() { for g in v.iter_mut() { let l = g.dateien.len(); for (i, d) in g.dateien.iter_mut().enumerate() { d.1 = i + 1 < l; } } }
-            if ui.button("Nichts").clicked() { for g in v.iter_mut() { g.dateien.iter_mut().for_each(|d| d.1 = false); } }
+            suchfeld(ui, &mut self.dopsuche, "Name oder Ordner");
+        });
+        let q = self.dopsuche.to_lowercase();
+        let sicht = |g: &Gruppe, i: usize| q.is_empty() || g.dateien[i].0.pfad.to_string_lossy().to_lowercase().contains(&q);
+        // Strg + A und Esc, solange kein Textfeld den Fokus hat
+        let frei_t = !ui.ctx().egui_wants_keyboard_input();
+        let alle_taste = frei_t && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A));
+        let nichts_taste = frei_t && ui.input(|i| i.key_pressed(Key::Escape));
+        ui.horizontal(|ui| {
+            if ui.button("Alle Kopien auswählen").on_hover_text("Strg + A. Von jeder Datei bleibt das älteste Exemplar.").clicked() || alle_taste { for g in v.iter_mut() { waehlen(g, true, &sicht); } }
+            if ui.button("Neueste behalten").on_hover_text("Wählt alle Kopien aus und lässt von jeder Datei das neueste Exemplar").clicked() { for g in v.iter_mut() { waehlen(g, false, &sicht); } }
+            if ui.button("Nichts").on_hover_text("Esc").clicked() || nichts_taste { for g in v.iter_mut() { g.dateien.iter_mut().for_each(|d| d.1 = false); } }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| if rot(ui, n > 0 && self.lauf.is_none(), &format!("{n} in den Papierkorb ({})", gr(frei))).clicked() { let w = v.clone(); self.lauf = Some(Job::start(move |_| doppelte_weg(w))); });
         });
-        ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 0.0, v.len().min(400), |ui, r| {
-            for g in &mut v[r] {
-                karte(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(fett(format!("{} · {}× {}", g.dateien[0].0.pfad.file_name().unwrap_or_default().to_string_lossy(), g.dateien.len(), gr(g.groesse)), 14.0));
-                    for i in 0..g.dateien.len() {
+        leise(ui, "Umschalt + Klick wählt alles dazwischen. Von jeder Datei bleibt immer ein Exemplar stehen.");
+        // gleich hohe Zeilen: So bleibt die Liste auch bei vielen Tausend Dateien flüssig
+        let mut z: Vec<(usize, Option<usize>)> = vec![];
+        for (i, g) in v.iter().enumerate() { if (0..g.dateien.len()).any(|k| sicht(g, k)) { z.push((i, None)); z.extend((0..g.dateien.len()).map(|k| (i, Some(k)))); } }
+        if z.is_empty() { leise(ui, "Nichts passt zu deiner Suche."); }
+        let mut klick = None;
+        ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 28.0, z.len(), |ui, r| {
+            for n in r {
+                let (i, k) = z[n];
+                let g = &v[i];
+                let (re, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+                let mut u = ui.new_child(UiBuilder::new().max_rect(re.shrink2(vec2(10.0, 0.0))).layout(Layout::left_to_right(Align::Center)).id_salt(n));
+                match k {
+                    None => { ui.painter().rect_filled(re, 6.0, ui.visuals().widgets.inactive.weak_bg_fill); u.add(Label::new(fett(format!("{} · {}× {}", g.dateien[0].0.pfad.file_name().unwrap_or_default().to_string_lossy(), g.dateien.len(), gr(g.groesse)), 14.0)).truncate()); }
+                    Some(k) => {
+                        let mut an = g.dateien[k].1;
                         // eine Kopie muss immer übrig bleiben
-                        let letzte = !g.dateien[i].1 && g.dateien.iter().filter(|d| !d.1).count() == 1;
-                        ui.horizontal(|ui| {
-                            let d = &mut g.dateien[i];
-                            ui.add_enabled(!letzte, Checkbox::without_text(&mut d.1)).on_disabled_hover_text("Eine Kopie bleibt immer");
-                            if ui.add(Label::new(d.0.pfad.display().to_string()).truncate().sense(Sense::click())).clicked() { zeigen(&d.0.pfad); }
-                        });
+                        let letzte = !an && g.dateien.iter().filter(|d| !d.1).count() == 1;
+                        if u.add_enabled(!letzte, Checkbox::without_text(&mut an)).on_disabled_hover_text("Eine Kopie bleibt immer").changed() { klick = Some((n, an)); }
+                        let p = &g.dateien[k].0.pfad;
+                        if u.add(Label::new(p.display().to_string()).truncate().sense(Sense::click())).on_hover_text("Im Ordner zeigen").clicked() { zeigen(p); }
                     }
-                });
+                }
             }
         });
+        if let Some((n, an)) = klick {
+            let von = self.dopletzte.filter(|x| *x < z.len() && ui.input(|i| i.modifiers.shift)).unwrap_or(n);
+            for x in &z[von.min(n)..=von.max(n)] { if let (i, Some(k)) = *x { v[i].dateien[k].1 = an; } }
+            for x in &z[von.min(n)..=von.max(n)] { eine_lassen(&mut v[x.0]); }
+            self.dopletzte = Some(n);
+        }
     }
     pub fn registry(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         kopf(ui, "Registry", "Findet Einträge, deren Datei es nicht mehr gibt. Schneller wird Windows dadurch kaum, nur ordentlicher.");

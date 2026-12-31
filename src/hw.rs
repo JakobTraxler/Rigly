@@ -58,14 +58,34 @@ impl Pdh {
     }
 }
 /// Grafik-Auslastung je Prozess und je Karte (über alle Hersteller)
-pub struct PdhGpu(Pdh);
+pub struct PdhGpu(Pdh, pub HashMap<String, Vec<(String, f32)>>);
 impl PdhGpu {
     pub fn neu() -> Self {
-        Self(Pdh::neu(r"\GPU Engine(*)\Utilization Percentage"))
+        Self(Pdh::neu(r"\GPU Engine(*)\Utilization Percentage"), Default::default())
     }
     pub fn lesen(&mut self) -> GpuTeile {
-        gpu_aufteilen(&self.0.lesen())
+        let v = self.0.lesen();
+        self.1 = gpu_einheiten(&v);
+        gpu_aufteilen(&v)
     }
+}
+/// Last je Karte und Einheit (3D, Video …)
+fn gpu_einheiten(v: &[(String, f64)]) -> HashMap<String, Vec<(String, f32)>> {
+    let mut m: HashMap<(String, String, String), f64> = Default::default();
+    for (n, w) in v {
+        let Some((_, r)) = n.split_once("_luid_") else { continue };
+        let Some((l, e)) = r.split_once("_phys_") else { continue };
+        let Some((e, art)) = e.split_once("_engtype_") else { continue };
+        *m.entry((l.to_lowercase(), art.to_string(), e.to_string())).or_default() += w;
+    }
+    let mut g: HashMap<String, HashMap<&'static str, f32>> = Default::default();
+    for ((l, art, _), w) in &m {
+        let a = art.to_lowercase();
+        let n = if a == "3d" { "3D" } else if a.starts_with("videodecode") { "Video abspielen" } else if a.starts_with("videoencode") { "Video aufnehmen" } else if a.starts_with("videoprocessing") { "Video bearbeiten" } else if a.starts_with("copy") { "Kopieren" } else if a.starts_with("compute") { "Rechnen" } else { continue };
+        let e = g.entry(l.clone()).or_default().entry(n).or_default();
+        *e = e.max(w.min(100.0) as f32);
+    }
+    g.into_iter().map(|(l, x)| { let mut x: Vec<_> = x.into_iter().map(|(n, w)| (n.to_string(), w)).collect(); x.sort_by(|a, b| a.0.cmp(&b.0)); (l, x) }).collect()
 }
 /// Last je Prozess, je Karte und je Prozess auf einer bestimmten Karte
 pub type GpuTeile = (HashMap<u32, f32>, HashMap<String, f32>, HashMap<(u32, String), f32>);
@@ -157,6 +177,7 @@ struct Nvml {
     fan: unsafe extern "C" fn(Dev, *mut u32) -> u32,
     mem: unsafe extern "C" fn(Dev, *mut Speicher) -> u32,
     ende: unsafe extern "C" fn() -> u32,
+    modul: HMODULE,
 }
 impl Drop for Nvml { fn drop(&mut self) { unsafe { (self.ende)(); } } }
 impl Nvml {
@@ -183,7 +204,7 @@ impl Nvml {
                 }
             }
             Some(Self { karten, temp: f!("nvmlDeviceGetTemperature"), last: f!("nvmlDeviceGetUtilizationRates"), watt: f!("nvmlDeviceGetPowerUsage"),
-                takt: f!("nvmlDeviceGetClockInfo"), fan: f!("nvmlDeviceGetFanSpeed"), mem: f!("nvmlDeviceGetMemoryInfo"), ende: f!("nvmlShutdown") })
+                takt: f!("nvmlDeviceGetClockInfo"), fan: f!("nvmlDeviceGetFanSpeed"), mem: f!("nvmlDeviceGetMemoryInfo"), ende: f!("nvmlShutdown"), modul: m })
         }
     }
 }
@@ -194,7 +215,7 @@ pub fn netzbetrieb() -> bool {
 }
 /// Eine Grafikkarte, wie Windows sie kennt
 #[derive(Clone, Debug)]
-pub struct Karte { pub name: String, pub nvidia: bool, pub luid: (u32, i32), pub schluessel: String }
+pub struct Karte { pub name: String, pub nvidia: bool, pub intel: bool, pub luid: (u32, i32), pub schluessel: String }
 pub fn karten() -> Vec<Karte> {
     use windows::Win32::Graphics::Dxgi::*;
     let mut v: Vec<Karte> = vec![];
@@ -208,7 +229,7 @@ pub fn karten() -> Vec<Karte> {
             let luid = (d.AdapterLuid.LowPart, d.AdapterLuid.HighPart);
             if v.iter().any(|k| k.luid == luid) { continue; }
             let name = String::from_utf16_lossy(d.Description.split(|x| *x == 0).next().unwrap_or(&[]));
-            v.push(Karte { name: name.replace("(R)", "").replace("(TM)", "").trim().into(), nvidia: d.VendorId == 0x10DE, luid, schluessel: luid_text(luid) });
+            v.push(Karte { name: name.replace("(R)", "").replace("(TM)", "").trim().into(), nvidia: d.VendorId == 0x10DE, intel: d.VendorId == 0x8086, luid, schluessel: luid_text(luid) });
         }
     }
     v
@@ -279,10 +300,11 @@ impl GpuMesser {
                 self.nv = None;
                 self.versucht = false;
                 return self.karten.iter().map(|k| {
-                    let mut g = self.merk.iter().find(|m| m.name == k.name).cloned().unwrap_or(Gpu { name: k.name.clone(), nvidia: k.nvidia, ..Default::default() });
+                    let mut g: Gpu = self.merk.iter().find(|m| m.name == k.name).cloned().unwrap_or(Gpu { name: k.name.clone(), nvidia: k.nvidia, ..Default::default() });
                     g.last = luids.get(&k.schluessel).copied().unwrap_or(0.0);
                     if k.nvidia { if lage == Some(false) { g = Gpu { name: k.name.clone(), nvidia: true, schlaf: true, last: g.last, ..Default::default() }; } g.schlaf = lage != Some(true); }
                     else { g.temp = temp_windows(k.luid); }
+                    g.schluessel = k.schluessel.clone();
                     g
                 }).collect();
             }
@@ -295,7 +317,7 @@ impl GpuMesser {
         }
         let mut nr = 0;
         let mut v: Vec<Gpu> = self.karten.iter().map(|k| {
-            let mut g = Gpu { name: k.name.clone(), nvidia: k.nvidia, last: luids.get(&k.schluessel).copied().unwrap_or(0.0), temp: temp_windows(k.luid), ..Default::default() };
+            let mut g = Gpu { name: k.name.clone(), nvidia: k.nvidia, last: luids.get(&k.schluessel).copied().unwrap_or(0.0), temp: temp_windows(k.luid), schluessel: k.schluessel.clone(), ..Default::default() };
             if k.nvidia {
                 g.schlaf = !wach;
                 if let Some(n) = self.nv.as_ref().filter(|_| wach) { n.ergaenzen(nr, &mut g); }
@@ -313,6 +335,42 @@ impl GpuMesser {
     }
 }
 impl Nvml {
+    /// Funktion der NVIDIA-Schnittstelle, die es je nach Treiber gibt oder nicht
+    unsafe fn fn_<T: Copy>(&self, n: &str) -> Option<T> {
+        let n = format!("{n}\0");
+        unsafe { windows::Win32::System::LibraryLoader::GetProcAddress(self.modul, PCSTR(n.as_ptr())).map(|f| std::mem::transmute_copy(&f)) }
+    }
+    unsafe fn weitere(&self, d: Dev, g: &mut Gpu) {
+        type U = unsafe extern "C" fn(Dev, *mut u32) -> u32;
+        type A = unsafe extern "C" fn(Dev, u32, *mut u32) -> u32;
+        type T = unsafe extern "C" fn(Dev, *mut u8, u32) -> u32;
+        unsafe {
+            let u = |n: &str| { let f: U = self.fn_(n)?; let mut x = 0; (f(d, &mut x) == 0).then_some(x) };
+            let a = |n: &str, k: u32| { let f: A = self.fn_(n)?; let mut x = 0; (f(d, k, &mut x) == 0).then_some(x) };
+            let mut m = |g_: &'static str, n: &str, e, nk, x: Option<f32>| if let Some(x) = x { g.mehr.push((g_, n.into(), e, nk, x)); };
+            m("Takt", "Grafikspeicher", "MHz", 0, a("nvmlDeviceGetClockInfo", 2).map(|x| x as f32));
+            m("Takt", "Video", "MHz", 0, a("nvmlDeviceGetClockInfo", 3).map(|x| x as f32));
+            let grenze = u("nvmlDeviceGetEnforcedPowerLimit").map(|x| x as f32 / 1000.0).filter(|x| *x > 1.0);
+            m("Temperatur und Verbrauch", "Wattgrenze", "W", 0, grenze);
+            if let Some(f) = self.fn_::<unsafe extern "C" fn(Dev, *mut Paar) -> u32>("nvmlDeviceGetUtilizationRates") { let mut p = Paar::default(); if f(d, &mut p) == 0 { m("Auslastung", "Speicherzugriffe", "%", 0, Some(p.1 as f32)); } }
+            m("Anbindung", "PCIe-Version", "", 0, u("nvmlDeviceGetCurrPcieLinkGeneration").map(|x| x as f32));
+            m("Anbindung", "PCIe-Leitungen", "", 0, u("nvmlDeviceGetCurrPcieLinkWidth").map(|x| x as f32));
+            m("Takt", "Leistungsstufe (0 ist die höchste)", "", 0, u("nvmlDeviceGetPerformanceState").filter(|x| *x < 16).map(|x| x as f32));
+            let t = |n: &str| { let f: T = self.fn_(n)?; let mut b = [0u8; 96]; (f(d, b.as_mut_ptr(), 96) == 0).then(|| String::from_utf8_lossy(b.split(|x| *x == 0).next().unwrap()).to_string()) };
+            let mut i: Vec<(String, String)> = vec![];
+            if let Some(f) = self.fn_::<unsafe extern "C" fn(*mut u8, u32) -> u32>("nvmlSystemGetDriverVersion") { let mut b = [0u8; 96]; if f(b.as_mut_ptr(), 96) == 0 { i.push(("NVIDIA-Treiber".into(), String::from_utf8_lossy(b.split(|x| *x == 0).next().unwrap()).into())); } }
+            if let Some(x) = a("nvmlDeviceGetMaxClockInfo", 0) { i.push(("Höchster Takt".into(), format!("{x} MHz"))); }
+            if let (Some(v), Some(b)) = (u("nvmlDeviceGetMaxPcieLinkGeneration"), u("nvmlDeviceGetMaxPcieLinkWidth")) { i.push(("Anbindung höchstens".into(), format!("PCIe {v}.0 x{b}"))); }
+            if let Some(x) = grenze { i.push(("Wattgrenze".into(), format!("{x:.0} W"))); }
+            if let Some(x) = a("nvmlDeviceGetTemperatureThreshold", 1) { i.push(("Bremst ab".into(), format!("{x} °C"))); }
+            if let Some(x) = t("nvmlDeviceGetVbiosVersion") { i.push(("Grafik-BIOS".into(), x)); }
+            g.info = i;
+            if let Some(f) = self.fn_::<unsafe extern "C" fn(Dev, *mut u64) -> u32>("nvmlDeviceGetCurrentClocksThrottleReasons") {
+                let mut r = 0u64;
+                if f(d, &mut r) == 0 { g.bremst = bremsgruende(r); }
+            }
+        }
+    }
     fn ergaenzen(&self, i: usize, g: &mut Gpu) {
         let Some((d, _)) = self.karten.get(i) else { return };
         unsafe {
@@ -324,8 +382,14 @@ impl Nvml {
             g.watt = u(self.watt).map(|w| w as f32 / 1000.0);
             g.luefter = u(self.fan);
             if (self.mem)(*d, &mut m) == 0 { g.vram = Some((m.2, m.0)); }
+            self.weitere(*d, g);
         }
     }
+}
+
+/// Bitfeld der NVIDIA-Schnittstelle in Worte fassen. Leerlauf ist kein Bremsen.
+fn bremsgruende(r: u64) -> Vec<&'static str> {
+    [(0x4, "an der Wattgrenze"), (0x20 | 0x40, "wegen Hitze"), (0x80, "Netzteil oder Laptop begrenzt"), (0x8, "vom Laptop begrenzt")].iter().filter(|x| r & x.0 != 0).map(|x| x.1).collect()
 }
 
 // ------------------------------------------------------------------ Fenster und Hänger
@@ -392,6 +456,12 @@ pub fn nvme_auswerten(d: &[u8], s: &mut Ssd) {
     s.stunden = Some(u128le(d, 128));
     s.fehler = Some(u128le(d, 160));
     s.warnung = d[0] != 0;
+    let mut m = |n: &str, w: String| s.mehr.push((n.into(), w));
+    m("Reservespeicher", format!("{} % übrig (Grenze {} %)", d[3], d[4]));
+    m("Hart ausgeschaltet", format!("{}-mal", u128le(d, 144)));
+    let (warn, krit) = (u32le(d, 192), u32le(d, 196));
+    if warn + krit > 0 { m("Zu heiß gewesen", format!("{} Min.", warn + krit)); }
+    for i in 0..8 { let k = u16::from_le_bytes([d[200 + i * 2], d[201 + i * 2]]) as f32 - 273.15; if k > 0.0 && k < 130.0 { m(&format!("Messstelle {}", i + 1), format!("{k:.0} °C")); } }
 }
 pub fn smart_auswerten(d: &[u8], s: &mut Ssd) {
     for a in d[2..362].chunks_exact(12) {
@@ -431,6 +501,8 @@ pub fn ssds() -> Vec<Ssd> {
                 s.name = n;
             }
             bus = u32le(&b, 28);
+            let f = t(20);
+            if !f.is_empty() { s.mehr.push(("Firmware".into(), f)); }
         }
         s.art = match bus { 17 => "NVMe", 11 => "SATA", 7 => "USB", 12 => "SD-Karte", 14 | 15 => "Virtuell", 8 => "RAID", _ => "" }.into();
         let mut l = [0u8; 8];

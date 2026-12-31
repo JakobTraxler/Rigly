@@ -31,6 +31,61 @@ static class P
     }
 }
 
+// Lüfterdrehzahlen von Lenovo Legion und LOQ über deren WMI-Schnittstelle. Es wird nur gelesen.
+static class Lenovo
+{
+    static int fehler = 0, n = 0;
+    static System.Management.ManagementObject neu, alt;
+    static bool gesucht = false;
+    static uint[] merk = null;
+
+    static System.Management.ManagementObject Objekt(string k)
+    {
+        try { foreach (System.Management.ManagementObject o in new System.Management.ManagementObjectSearcher("root\\WMI", "SELECT * FROM " + k).Get()) return o; } catch { }
+        return null;
+    }
+    static uint Rufe(System.Management.ManagementObject o, string m, string ein, uint w, string aus)
+    {
+        using (var p = o.GetMethodParameters(m))
+        {
+            p[ein] = w;
+            using (var r = o.InvokeMethod(m, p, null)) return Convert.ToUInt32(r[aus]);
+        }
+    }
+    static uint[] Lesen()
+    {
+        if (neu != null) { try { return new uint[] { Rufe(neu, "GetFeatureValue", "IDs", 0x04030001, "Value"), Rufe(neu, "GetFeatureValue", "IDs", 0x04030002, "Value") }; } catch { neu = null; } }
+        if (alt != null) return new uint[] { Rufe(alt, "Fan_GetCurrentFanSpeed", "FanID", 0, "CurrentFanSpeed"), Rufe(alt, "Fan_GetCurrentFanSpeed", "FanID", 1, "CurrentFanSpeed") };
+        return null;
+    }
+    public static void Luefter(StringBuilder b)
+    {
+        if (fehler > 2) return;
+        try
+        {
+            if (!gesucht)
+            {
+                gesucht = true;
+                string h = Convert.ToString(Microsoft.Win32.Registry.GetValue("HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemManufacturer", ""));
+                if (!h.StartsWith("LENOVO", StringComparison.OrdinalIgnoreCase)) { fehler = 9; return; }
+                neu = Objekt("LENOVO_OTHER_METHOD");
+                alt = Objekt("LENOVO_FAN_METHOD");
+                if (neu == null && alt == null) { fehler = 9; return; }
+            }
+            if (n++ % 2 == 0) merk = Lesen();
+            if (merk == null) { fehler = 9; return; }
+            // Unsinnige Werte heißen: dieses Modell antwortet anders
+            if (merk[0] > 15000 || merk[1] > 15000) { fehler = 9; return; }
+            for (int i = 0; i < 2; i++)
+            {
+                if (b.Length > 1) b.Append(',');
+                b.Append("{\"g\":\"Lenovo\",\"a\":\"Lenovo\",\"n\":\"").Append(i).Append("\",\"t\":\"Fan\",\"w\":").Append(merk[i]).Append('}');
+            }
+        }
+        catch { fehler++; }
+    }
+}
+
 static class Lauf
 {
     static string J(string s)
@@ -55,6 +110,7 @@ static class Lauf
         {
             var b = new StringBuilder("[");
             foreach (var h in c.Hardware) Geraet(h, h, b);
+            Lenovo.Luefter(b);
             b.Append(']');
             Console.WriteLine(b.ToString());
             Console.Out.Flush();

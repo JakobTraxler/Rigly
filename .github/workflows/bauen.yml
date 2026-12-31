@@ -37,7 +37,7 @@ jobs:
       - name: Sensor-Helfer und Installer
         shell: pwsh
         run: |
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /out:sensor\RiglySensoren.exe /r:sensor\lib\LibreHardwareMonitorLib.dll sensor\RiglySensoren.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /out:sensor\RiglySensoren.exe /r:sensor\lib\LibreHardwareMonitorLib.dll /r:System.Management.dll sensor\RiglySensoren.cs
           if ($LASTEXITCODE) { throw 'csc' }
           New-Item -ItemType Directory -Force dist\Sensoren | Out-Null
           Copy-Item target\release\Rigly.exe dist\
