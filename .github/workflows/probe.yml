@@ -1,0 +1,15 @@
+name: probe
+on: { push: { branches: [probe2] } }
+jobs:
+  p:
+    strategy: { matrix: { b: [1000000, 10000000, 50000000, 95000000], d: [__down, __up] }, fail-fast: false }
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - shell: bash
+        run: |
+          B=${{ matrix.b }}; head -c $B /dev/zero > u.bin; ok=0
+          g() { if [ ${{ matrix.d }} = __up ]; then curl -s --max-time 40 -A Rigly -o /dev/null -D h.txt -w "%{http_code}" --data-binary @u.bin "https://speed.cloudflare.com/__up"; else curl -s --max-time 40 -A Rigly -o /dev/null -D h.txt -w "%{http_code}" "https://speed.cloudflare.com/__down?bytes=$B"; fi; }
+          s=$(date +%s); for i in $(seq 1 150); do c=$(g); if [ $c != 200 ]; then break; fi; ok=$((ok+1)); done
+          echo "ERG ${{ matrix.d }} $B ok=$ok dann $c nach $(( $(date +%s)-s )) s"; grep -i "retry" h.txt | sed 's/^/ERG /' || true
+          s=$(date +%s); for i in $(seq 1 20); do sleep 15; c=$(g); if [ $c = 200 ]; then break; fi; done; echo "ERG ${{ matrix.d }} $B wieder $c nach $(( $(date +%s)-s )) s"
