@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 const HOST: &str = "speed.cloudflare.com";
 /// gleichzeitige Übertragungen, damit auch schnelle Leitungen ausgelastet sind
-const FADEN: usize = 6;
+const FADEN: usize = 4;
 const SEK: f64 = 9.0;
-const VOLL: &str = "Die Messstelle lässt nach mehreren Tests kurz hintereinander keine weiteren zu. Bitte in ein paar Minuten noch einmal versuchen.";
+const VOLL: &str = "Die Messstelle lässt nach mehreren Tests kurz hintereinander keine weiteren zu. Das kann bis zu einer Stunde dauern.";
 /// Anlauf, der nicht zählt
 const ANLAUF: f64 = 2.0;
 
@@ -78,7 +78,7 @@ fn phase(hoch: bool, ziel: SocketAddr, icmp: bool, f: &Fortschritt, st: &Arc<Mut
     let r = std::thread::scope(|s| {
         for _ in 0..FADEN {
             s.spawn(|| while !ende() {
-                // Große Stücke: die Messstelle erlaubt nur etwa 30 Abfragen kurz hintereinander, je unter 100 MB
+                // Große Stücke: die Messstelle erlaubt je Anschluss 30 große Abrufe in der Stunde, jeder unter 100 MB
                 const N: u64 = 95_000_000;
                 let r = (|| -> Erg<()> {
                     let mut c = if hoch { curl(&["-X".into(), "POST".into(), "-H".into(), "Content-Type: application/octet-stream".into(), "-H".into(), "Expect:".into(), "-T".into(), "-".into(), "-o".into(), "NUL".into(), format!("https://{HOST}/__up?bytes={N}")]) }
@@ -114,13 +114,14 @@ fn phase(hoch: bool, ziel: SocketAddr, icmp: bool, f: &Fortschritt, st: &Arc<Mut
         s.spawn(|| while !ende() { if start.elapsed().as_secs_f64() > 1.0 { if let Some(p) = ping(ziel, icmp) { sperre(&pings).push(p); } } std::thread::sleep(Duration::from_millis(120)); });
         let mut proben: VecDeque<(f64, u64)> = VecDeque::new();
         let mut ab = None;
+        let mut frueh = None;
         let r = loop {
             std::thread::sleep(Duration::from_millis(100));
             let (t, n) = (start.elapsed().as_secs_f64(), z.load(Relaxed));
             if f.ab() { break Err("Abgebrochen.".to_string()); }
             // nicht weiter anklopfen; was bis dahin gemessen ist, zählt, wenn es lang genug war
             if gesperrt.load(Relaxed) {
-                if let Some((t0, n0)) = ab { if t - t0 > 2.0 { break Ok((n - n0) as f64 * 8e-6 / (t - t0)); } }
+                if let Some((t0, n0)) = frueh { if t - t0 > 1.0 { break Ok((n - n0) as f64 * 8e-6 / (t - t0)); } }
                 break Err(VOLL.into());
             }
             if t > 6.0 && n == 0 { break Err(match sperre(&fehler).clone() { Some(e) => format!("Die Messstelle antwortet nicht. {e}"), None => "Die Messstelle antwortet nicht. Bist du mit dem Internet verbunden?".into() }); }
@@ -130,6 +131,7 @@ fn phase(hoch: bool, ziel: SocketAddr, icmp: bool, f: &Fortschritt, st: &Arc<Mut
             let v = if b.0 > a.0 { (b.1 - a.1) as f64 * 8e-6 / (b.0 - a.0) } else { 0.0 };
             { let mut s = sperre(st); s.jetzt = v; crate::live::dazu(&mut s.kurve, v as f32); }
             f.anteil((if hoch { 0.56 } else { 0.12 } + t / SEK * 0.44) as f32);
+            if t >= 0.5 && frueh.is_none() { frueh = Some((t, n)); }
             if t >= ANLAUF && ab.is_none() { ab = Some((t, n)); }
             if t >= SEK { let (t0, n0) = ab.unwrap(); break Ok((n - n0) as f64 * 8e-6 / (t - t0)); }
         };
@@ -314,10 +316,7 @@ fn datum(z: &str) -> String { let (Some(d), Some(u)) = (z.get(..10), z.get(11..1
 pub fn echt() -> Vec<(&'static str, Erg<String>)> {
     let v = verbindung();
     let r = messen(&v.clone().unwrap_or_default(), Default::default(), &Fortschritt::neu());
-    // Gegenprobe ohne Rigly dazwischen: bremst das Mitzählen?
-    let k: Vec<_> = (0..FADEN).filter_map(|_| curl(&["-o".into(), "NUL".into(), "-w".into(), "%{speed_download} ".into(), "--max-time".into(), "8".into(), format!("https://{HOST}/__down?bytes=99000000")]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()).collect();
-    let probe: f64 = k.into_iter().filter_map(|k| String::from_utf8_lossy(&k.wait_with_output().ok()?.stdout).trim().parse::<f64>().ok()).sum::<f64>() * 8e-6;
-    vec![("Gegenprobe Download", Ok(format!("{probe:.0} Mbit/s"))), ("Verbindung", v.map(|v| format!("{v:?}"))), ("Speedtest", r.and_then(|e| if e.down > 1.0 && e.up > 1.0 && e.ping > 0.0 { Ok(format!("{e:?}")) } else { Err(format!("{e:?}")) }))]
+    vec![("Verbindung", v.map(|v| format!("{v:?}"))), ("Speedtest", r.and_then(|e| if e.down > 1.0 && e.up > 1.0 && e.ping > 0.0 { Ok(format!("{e:?}")) } else { Err(format!("{e:?}")) }).or_else(|e| if e == VOLL { Ok(format!("gesperrt: {e}")) } else { Err(e) }))]
 }
 #[cfg(test)]
 mod tests {
