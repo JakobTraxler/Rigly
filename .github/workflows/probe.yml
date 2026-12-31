@@ -1,0 +1,15 @@
+name: probe
+on: { push: { branches: [probe] } }
+jobs:
+  p:
+    strategy: { matrix: { os: [windows-latest, ubuntu-latest], n: [1, 2] }, fail-fast: false }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - shell: bash
+        run: |
+          O=/dev/null
+          for b in 10000000 25000000 50000000 99000000 100000000; do curl -s -A Rigly -o $O -D h.txt -w "$b %{http_code} %{size_download} %{speed_download}\n" "https://speed.cloudflare.com/__down?bytes=$b"; grep -i "retry\|limit\|cf-ray" h.txt; done
+          echo Reihe 25 MB; for i in $(seq 1 30); do curl -s -A Rigly -o o.txt -w "$i %{http_code} %{size_download} %{time_total}\n" "https://speed.cloudflare.com/__down?bytes=25000000"; [ $(stat -c %s o.txt) -lt 2000 ] && head -c 400 o.txt; done
+          echo Upload; head -c 25000000 /dev/zero > u.bin; for i in $(seq 1 12); do curl -s -A Rigly -o o.txt -w "$i %{http_code} %{size_upload} %{time_total}\n" --data-binary @u.bin "https://speed.cloudflare.com/__up"; done
+          echo Andere; for u in https://fsn1-speed.hetzner.com/100MB.bin https://nbg1-speed.hetzner.com/100MB.bin https://proof.ovh.net/files/100Mb.dat; do curl -s -L -A Rigly -o $O -w "$u %{http_code} %{size_download} %{speed_download}\n" --max-time 15 $u; done
+          for u in https://de4.backend.librespeed.org/empty.php https://fra.speedtest.clouvider.net/backend/empty.php https://speedtest.fra1.de.leaseweb.net/empty.php; do curl -s -L -A Rigly -o $O -w "$u %{http_code} %{size_upload} %{speed_upload}\n" --max-time 15 --data-binary @u.bin $u; done
