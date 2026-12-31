@@ -274,7 +274,7 @@ impl Speed {
             if let Some(e) = e {
                 for (s, t) in urteil(e) { ui.horizontal(|ui| { let (y, c) = if s == 0 { (Sym::Haken, GUT) } else { (Sym::Warnung, MITTEL) }; sym_ui(ui, y, 16.0, c); ui.add(Label::new(t).wrap()); }); }
                 leise(ui, format!("Zuletzt am {}{}, {} übertragen. Gemessen gegen die nächste Cloudflare-Messstelle, sie sieht dabei deine IP-Adresse.", datum(&e.zeit), if e.name.is_empty() { String::new() } else { format!(" über {}", e.name) }, gr_dez(e.menge)));
-            } else if !laeuft { leise(ui, "Dauert etwa 25 Sekunden und kann bei schnellen Leitungen mehrere hundert MB verbrauchen. Gemessen wird gegen die nächste Cloudflare-Messstelle, sie sieht dabei deine IP-Adresse."); }
+            } else if !laeuft { leise(ui, "Dauert etwa 25 Sekunden und überträgt so viel, wie deine Leitung hergibt: bei 250 Mbit/s etwa 300 MB, bei Gigabit über 2 GB. Gemessen wird gegen die nächste Cloudflare-Messstelle, sie sieht dabei deine IP-Adresse."); }
             if self.verlauf && !self.alt.is_empty() {
                 ui.separator();
                 ScrollArea::vertical().id_salt("speedalt").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| Grid::new("speedalt").num_columns(6).striped(true).spacing([26.0, 6.0]).show(ui, |ui| {
@@ -306,7 +306,10 @@ fn datum(z: &str) -> String { let (Some(d), Some(u)) = (z.get(..10), z.get(11..1
 pub fn echt() -> Vec<(&'static str, Erg<String>)> {
     let v = verbindung();
     let r = messen(&v.clone().unwrap_or_default(), Default::default(), &Fortschritt::neu());
-    vec![("Verbindung", v.map(|v| format!("{v:?}"))), ("Speedtest", r.and_then(|e| if e.down > 1.0 && e.up > 1.0 && e.ping > 0.0 { Ok(format!("{e:?}")) } else { Err(format!("{e:?}")) }))]
+    // Gegenprobe ohne Rigly dazwischen: bremst das Mitzählen?
+    let k: Vec<_> = (0..FADEN).filter_map(|_| curl(&["-o".into(), "NUL".into(), "-w".into(), "%{speed_download} ".into(), "--max-time".into(), "8".into(), format!("https://{HOST}/__down?bytes=99000000")]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()).collect();
+    let probe: f64 = k.into_iter().filter_map(|k| String::from_utf8_lossy(&k.wait_with_output().ok()?.stdout).trim().parse::<f64>().ok()).sum::<f64>() * 8e-6;
+    vec![("Gegenprobe Download", Ok(format!("{probe:.0} Mbit/s"))), ("Verbindung", v.map(|v| format!("{v:?}"))), ("Speedtest", r.and_then(|e| if e.down > 1.0 && e.up > 1.0 && e.ping > 0.0 { Ok(format!("{e:?}")) } else { Err(format!("{e:?}")) }))]
 }
 #[cfg(test)]
 mod tests {

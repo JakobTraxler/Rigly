@@ -518,7 +518,7 @@ impl SeiteWindows {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| { ui.label(fett("Leistung", 16.0)); if self.modus_job.is_some() || self.modus.laeuft() { ui.spinner(); } });
             let b = spaltenbreite(ui, 3);
-            ui.horizontal(|ui| for (i, (s, t, u, w)) in [(Sym::Blatt, "Energie sparen", "Leise und kühl, der Akku hält am längsten.", "Gut für unterwegs"), (Sym::Waage, "Ausbalanciert", "Schnell, wenn es nötig ist, sonst sparsam.", "Gut für jeden Tag"), (Sym::Blitz, "Volle Leistung", "Der Laptop gibt alles, der Lüfter wird lauter.", "Am besten am Netzteil")].into_iter().enumerate() {
+            ui.horizontal(|ui| for (i, (s, t, u, w)) in [(Sym::Blatt, "Energie sparen", "Leise und kühl, der Akku hält am längsten.", "Gut für unterwegs"), (Sym::Waage, "Ausbalanciert", "Schnell, wenn es nötig ist, sonst sparsam.", "Gut für jeden Tag"), (Sym::Blitz, "Volle Leistung", "Gibt alles, der Lüfter wird lauter.", "Am besten am Netzteil")].into_iter().enumerate() {
                 let an = ist == Some(i as u8);
                 let a = wahlkarte(ui, an, None, vec2(b, 132.0), |ui| {
                     ui.horizontal(|ui| { let c = akzent(ui); sym_ui(ui, s, 24.0, c); if an { ui.with_layout(Layout::right_to_left(Align::Center), |ui| marke(ui, "aktiv", c)); } });
