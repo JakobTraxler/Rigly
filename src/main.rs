@@ -4,24 +4,31 @@ mod aufraeumen;
 #[cfg(feature = "demo")]
 mod demo;
 mod frost;
+mod gesund;
 mod gpu;
+mod grafiktreiber;
 mod hw;
 mod icons;
 mod jagd;
 mod laptop;
 mod leistung;
 mod live;
+mod luefter;
 mod mess;
 mod modus;
+mod optimieren;
 mod pc;
 mod platten;
 mod programme;
 mod reg;
+mod rettung;
+mod rettung_fs;
 mod s_live;
 mod speed;
 mod start;
 mod strom;
 mod selbst;
+mod sicherheit;
 mod tests_hw;
 mod treiber;
 mod uebersicht;
@@ -38,16 +45,16 @@ use util::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Seite { Uebersicht, /// Bauteil und Reiter
-    Pc(mess::Teil, u8), Prozesse, Programme, Updates, Autostart, Speicher, Registry, Reparatur, Entruempeln, Netzwerk, Einstellungen }
+    Pc(mess::Teil, u8), Prozesse, Programme, Updates, Autostart, Speicher, Registry, Reparatur, Entruempeln, Netzwerk, Gesund, Sicherheit, Einstellungen }
 /// Was die Schnellknöpfe der Übersicht auslösen
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Aktion { Updates, Treiber, Aufraeumen, Speedtest, Jagd, Testen }
 use Seite::*;
 const MENUE: &[(&str, &[(Seite, Sym, &str, &str)])] = &[
-    ("", &[(Uebersicht, Sym::Haus, "Übersicht", "uebersicht"), (Pc(mess::Teil::Alle, 0), Sym::Chip, "Mein PC", "pc"), (Prozesse, Sym::Prozesse, "Taskmanager", "prozesse"), (Netzwerk, Sym::Netz, "Netzwerk", "netzwerk")]),
+    ("", &[(Uebersicht, Sym::Haus, "Übersicht", "uebersicht"), (Pc(mess::Teil::Alle, 0), Sym::Chip, "Mein PC", "pc"), (Gesund, Sym::Test, "Gerätegesundheit", "gesund"), (Prozesse, Sym::Prozesse, "Taskmanager", "prozesse"), (Netzwerk, Sym::Netz, "Netzwerk", "netzwerk")]),
     ("PROGRAMME", &[(Programme, Sym::Paket, "Deinstallieren", "programme"), (Updates, Sym::Update, "Updates & Treiber", "updates"), (Autostart, Sym::Start, "Autostart", "autostart")]),
-    ("AUFRÄUMEN", &[(Speicher, Sym::Kuchen, "Speicherverwaltung", "speicher"), (Registry, Sym::Registry, "Registry", "registry"), (Entruempeln, Sym::Schild, "Entrümpeln", "entruempeln")]),
-    ("WINDOWS", &[(Reparatur, Sym::Schluessel, "Reparatur & Abstürze", "reparatur")]),
+    ("AUFRÄUMEN", &[(Speicher, Sym::Kuchen, "Speicherverwaltung", "speicher"), (Registry, Sym::Registry, "Registry", "registry"), (Entruempeln, Sym::Muell, "Entrümpeln", "entruempeln")]),
+    ("WINDOWS", &[(Sicherheit, Sym::Schild, "Sicherheit", "sicherheit"), (Reparatur, Sym::Schluessel, "Reparatur & Abstürze", "reparatur")]),
 ];
 
 /// Rückfrage vor allem, was etwas verändert
@@ -82,15 +89,19 @@ pub struct Optionen {
     pub modus_akku: u8,
     /// Bis zu welcher Version neue Kacheln schon in die Übersicht gelegt wurden
     pub kacheln_stand: u8,
+    /// eigene Lüfterkurve je Energiemodus
+    pub kurven: [luefter::Kurve; 3],
+    /// Sekunden, nach denen die Programmliste der Übersicht neu sortiert wird
+    pub tasks_takt: u32,
 }
 impl Default for Optionen {
     fn default() -> Self {
-        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard(), limit_gpu: 87.0, ausgeblendet: vec![], jagdtaste: true, lade_melden: false, lade_unten: 40, lade_oben: 80, aus_nach: 0, auto_modus: false, modus_netz: 2, modus_akku: 0, kacheln_stand: 0 }
+        Self { thema: 0, wiederherstellung: true, temp_limit: 95.0, updates: true, kacheln: uebersicht::standard(), limit_gpu: 87.0, ausgeblendet: vec![], jagdtaste: true, lade_melden: false, lade_unten: 40, lade_oben: 80, aus_nach: 0, auto_modus: false, modus_netz: 2, modus_akku: 0, kacheln_stand: 2, kurven: Default::default(), tasks_takt: 5 }
     }
 }
 impl Optionen {
     fn laden() -> Self {
-        std::fs::read(daten().join("einstellungen.json")).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()).map(|mut o| { o.kacheln = uebersicht::pruefen(&o.kacheln); if o.kacheln_stand == 0 { uebersicht::neue(&mut o.kacheln); } o.kacheln_stand = 1; o }).unwrap_or_default()
+        std::fs::read(daten().join("einstellungen.json")).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()).map(|mut o| { o.kacheln = uebersicht::pruefen(&o.kacheln); if o.kacheln_stand == 0 { uebersicht::neue(&mut o.kacheln); } if o.kacheln_stand < 2 { uebersicht::neue_07(&mut o.kacheln); } o.kacheln_stand = 2; o }).unwrap_or_default()
     }
     pub fn speichern(&self) {
         if let Ok(b) = serde_json::to_vec_pretty(self) {
@@ -121,6 +132,11 @@ pub struct Gemeinsam {
     pub sym: icons::Symbole,
     /// gefundene Programm-Updates, None = noch nicht gesucht
     pub zahl_updates: Option<usize>,
+    pub luefter: luefter::Steuerung,
+    /// Reihenfolge der Programme in den Kacheln „Taskmanager“ und „Größte Verbraucher“
+    pub ruhe: (uebersicht::Ruhe, uebersicht::Ruhe),
+    /// bestätigt: Steam-Spiel ohne Steam entfernen
+    pub steam_ja: bool,
 }
 impl Gemeinsam {
     pub fn sag(&mut self, t: impl Into<String>, gut: bool) {
@@ -152,6 +168,10 @@ struct App {
     te: tests_hw::SeiteTests,
     pl: platten::SeitePlatten,
     pc: pc::SeitePc,
+    ges: gesund::Gesund,
+    sich: sicherheit::Sicherheit,
+    optim: optimieren::Optimieren,
+    ret: rettung::Rettung,
     usb: Vec<(String, String)>,
     usb_zeit: f64,
     wache: wache::Wache,
@@ -179,8 +199,8 @@ impl App {
         #[allow(unused_mut)]
         let mut a = Self {
             seite: Uebersicht,
-            g: Gemeinsam { modus: None, modus_laeuft: false, modus_wunsch: None, aktion: None, frost: frost::Frost::start(cc.egui_ctx.clone(), opt.jagdtaste), live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, weg: None, zeit: 0.0, lief: false, nach_groesse: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None },
-            ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(), pl: Default::default(), pc: Default::default(), usb: vec![], usb_zeit: -9.0, wache: Default::default(),
+            g: Gemeinsam { modus: None, modus_laeuft: false, modus_wunsch: None, aktion: None, frost: frost::Frost::start(cc.egui_ctx.clone(), opt.jagdtaste), live: live::Live::start(cc.egui_ctx.clone()), kon: Default::default(), kon_offen: false, frage: None, meldung: None, opt, gehe: None, weg: None, zeit: 0.0, lief: false, nach_groesse: false, sym: icons::Symbole::neu(cc.egui_ctx.clone()), zahl_updates: None, luefter: Default::default(), ruhe: Default::default(), steam_ja: false },
+            ub: Default::default(), lv: Default::default(), pr: Default::default(), up: Default::default(), au: Default::default(), wi: Default::default(), te: Default::default(), pl: Default::default(), pc: Default::default(), ges: Default::default(), sich: Default::default(), optim: Default::default(), ret: Default::default(), usb: vec![], usb_zeit: -9.0, wache: Default::default(),
             neu: Default::default(), neu_spaeter: false, neu_von_hand: false, jagd: None, jagd_aus: None, frost_zeit: -9.0, opengl: mit_opengl(weg_gewaehlt()), opengl_lief: mit_opengl(weg_gewaehlt()), weg: weg_gewaehlt(), ohne: None, ohne_an: start::an(), bilder: 0,
             #[cfg(feature = "demo")]
             foto: Default::default(),
@@ -315,7 +335,7 @@ impl App {
                 if ui.button("Registry-Sicherungen öffnen").clicked() { oeffnen(sicherungen()); }
                 if ui.button("Protokoll öffnen").clicked() { log("Protokoll geöffnet"); oeffnen(daten().join("rigly.log")); }
             });
-            leise(ui, "Das Protokoll enthält alles, was Rigly gelöscht oder geändert hat. Von selbst geht Rigly nur für die Suche nach Updates ins Internet und fragt dabei bei GitHub und Microsoft nach. Den Speedtest startest immer du.");
+            leise(ui, "Das Protokoll enthält alles, was Rigly gelöscht oder geändert hat. Von selbst geht Rigly nur für die Suche nach Updates ins Internet und fragt dabei bei GitHub und Microsoft nach. Speedtest und NVIDIA-Treiber startest immer du.");
         });
         karte(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -481,6 +501,8 @@ impl eframe::App for App {
         self.te.takt(&mut self.g);
         self.pc.modi.takt();
         self.wi.modus_takt(&mut self.g);
+        luefter::takt(&mut self.g);
+        if std::mem::take(&mut self.g.luefter.stand_neu) { self.wi.modus.start(|_| modus::stand()); }
         self.wachen(ctx);
     }
     fn ui(&mut self, ui: &mut Ui, _f: &mut eframe::Frame) {
@@ -539,6 +561,8 @@ impl eframe::App for App {
                     Autostart => self.up.autostart(ui, g),
                     Speicher => self.speicherseite(ui),
                     Registry => self.au.registry(ui, g),
+                    Gesund => { let f = self.te.frei() && self.pc.modi.lauf.is_none(); rollen(ui, |ui| self.ges.zeigen(ui, g, f)) }
+                    Sicherheit => rollen(ui, |ui| self.sich.zeigen(ui, g)),
                     Reparatur => self.wi.reparatur(ui, g),
                     Entruempeln => self.wi.entruempeln(ui, g),
                     Einstellungen => {}
@@ -554,6 +578,9 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.te.stopp();
+        self.ges.stopp();
+        self.ret.stopp();
+        luefter::ende(&mut self.g);
         self.pc.modi.stopp();
         self.pl.stopp();
         self.lv.speed.stopp();

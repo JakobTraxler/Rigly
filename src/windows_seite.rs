@@ -661,6 +661,7 @@ mod tests {
         v.extend(crate::strom::echt());
         v.extend(crate::gpu::echt());
         v.extend(crate::updates::echt());
+        for e in [crate::luefter::echt(), crate::optimieren::echt(), crate::rettung::echt(), crate::gesund::echt(), crate::sicherheit::echt(), crate::grafiktreiber::echt()] { v.extend(e); }
         let mut schlecht = vec![];
         for (n, r) in v {
             match r { Ok(t) => println!("OK     {n}: {}", t.chars().take(700).collect::<String>()), Err(e) => { println!("FEHLER {n}: {e}"); schlecht.push(n); } }

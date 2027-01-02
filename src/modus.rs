@@ -70,7 +70,7 @@ fn programm(h: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 pub struct Lenovo { pub stufe: u32, pub netz: bool }
 pub fn stufe_name(s: u32) -> &'static str { match s { 1 => "Leise", 2 => "Ausbalanciert", 3 => "Leistung", 255 => "Benutzerdefiniert", _ => "unbekannt" } }
-const LENOVO_LESEN: &str = "$ErrorActionPreference='Stop';$o=Get-CimInstance -Namespace root/WMI -ClassName LENOVO_GAMEZONE_DATA|Select-Object -First 1;if(!$o){throw 'keine Lenovo-Steuerung'};\
+pub const LENOVO_LESEN: &str = "$ErrorActionPreference='Stop';$o=Get-CimInstance -Namespace root/WMI -ClassName LENOVO_GAMEZONE_DATA|Select-Object -First 1;if(!$o){throw 'keine Lenovo-Steuerung'};\
     function W($m){$r=Invoke-CimMethod -InputObject $o -MethodName $m;[uint32]$r.Data};\
     if((W 'IsSupportSmartFan') -lt 1){throw 'keine Lenovo-Stufen'};Add-Type -AssemblyName System.Windows.Forms;\
     $n=[System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Online';";
@@ -99,12 +99,14 @@ fn lenovo_setzen(soll: u32) -> Erg<()> {
 fn schritte(ist: u32, soll: u32) -> String {
     weg(ist, soll).iter().map(|s| format!("$null=Invoke-CimMethod -InputObject $o -MethodName SetSmartFanMode -Arguments @{{Data=[uint32]{s}}};Start-Sleep -Milliseconds 600;")).collect()
 }
+/// Modi (als Bits), für die der Nutzer eine eigene Lüfterkurve benutzt. Lenovo steht dann auf „Benutzerdefiniert“.
+pub static KURVEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 #[derive(Clone, Copy)]
 pub struct Stand { pub windows: u8, pub lenovo: Option<Lenovo>, pub huawei: Option<crate::laptop::Huawei> }
 impl Stand {
     pub fn eigene(&self) -> bool { self.lenovo.is_some() || self.huawei.is_some() }
     /// Steht der Laptop noch auf einer anderen Stufe als Windows?
-    pub fn anders(&self, m: u8) -> bool { self.lenovo.is_some_and(|l| l.stufe != m as u32 + 1 && (m != 2 || l.netz)) || self.huawei.is_some_and(|h| !h.passt(m)) }
+    pub fn anders(&self, m: u8) -> bool { self.lenovo.is_some_and(|l| l.stufe != m as u32 + 1 && !(l.stufe == 255 && KURVEN.load(std::sync::atomic::Ordering::Relaxed) >> m & 1 == 1) && (m != 2 || l.netz)) || self.huawei.is_some_and(|h| !h.passt(m)) }
 }
 pub fn stand() -> Erg<Stand> { Ok(Stand { windows: lesen()?, lenovo: lenovo(), huawei: crate::laptop::huawei().filter(|h| h.stufen() > 0) }) }
 /// Schaltet Windows und, wo vorhanden, die Stufe von Lenovo. Der zweite Wert ist ein Hinweis, wenn nur ein Teil ging.

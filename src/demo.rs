@@ -79,6 +79,17 @@ pub fn mehr(a: &mut App) {
     a.pc_demo();
     a.wi.hersteller = Some(("Beispiel Laptop 16".into(), Some("Lenovo Vantage")));
     a.wi.erg.da = Some(vec![]);
+    a.g.luefter.kann.da = Some(Some(crate::luefter::Art::Lenovo(crate::luefter::Lenovo { weg: "neu".into(), voll: 0, upm: vec![1500, 1800, 2100, 2400, 2700, 3000, 3300, 3700, 4200, 4800], temp: vec![40, 45, 50, 55, 60, 65, 70, 75, 80, 90] })));
+    a.g.opt.kurven[1].an = true;
+    a.g.modus = a.wi.modus.da;
+    a.ges.demo();
+    a.sich.v.da = Some(crate::sicherheit::Stand { dienst: true, echtzeit: true, alter: Some(0.0), schnell: Some("01.01.2027 18:20".into()), pua: true, cloud: true, ausnahmen: Some(vec![r"D:\Projekte\Arduino".into()]), ..Default::default() });
+    let lw = |p: &str, n: &str, g: u64, f: u64, d| crate::optimieren::Lw { pfad: p.into(), name: n.into(), ges: g << 30, frei: f << 30, dreht: d, fs: "NTFS".into() };
+    a.optim.v.da = Some(vec![lw(r"C:\", "Windows", 950, 340, Some(false)), lw(r"E:\", "Archiv", 1860, 700, Some(true))]);
+    let k = |n: &str, v: &str, i: &str| crate::grafiktreiber::Karte { name: n.into(), version: Some(v.into()), datum: Some("14.10.2025".into()), id: i.into() };
+    a.up.grafik.v.da = Some(vec![k("NVIDIA GeForce GTX 750 Ti", "32.0.15.8142", "PCI\\VEN_10DE"), k("AMD Radeon RX 6600", "32.0.21", "PCI\\VEN_1002")]);
+    a.up.grafik.an.da = Some(crate::grafiktreiber::Angebot { version: "582.78".into(), groesse: "712 MB".into(), ..Default::default() });
+
     a.g.zahl_updates = Some(4);
     for (i, n) in ["notepad.exe", "regedit.exe", "explorer.exe"].iter().enumerate() { if let Some(b) = crate::icons::laden(&crate::util::windir().join(n).display().to_string()) { a.g.sym.setzen(&format!("demo{i}"), b); } }
     if let Some(v) = &mut a.pr.liste.da { for (i, p) in v.iter_mut().enumerate() { p.icon = format!("demo{}", i % 4); } }
@@ -116,9 +127,10 @@ fn speicher(a: &mut App) {
 fn ansicht(a: &mut App, n: u8) {
     use crate::{assistent::*, programme::*, reg::*};
     a.pl.demo_zu();
+    a.ret.demo(n == 1);
     a.lv.tab = (n > 0) as usize; a.lv.was = (n as usize).saturating_sub(1).min(4);
     a.lv.speed.demo(n == 1);
-    a.up.tab = [0, 2, 1, 0, 0, 0][n.min(5) as usize];
+    a.up.tab = [0, 2, 1, 3, 0, 0][n.min(5) as usize];
     a.te.demo(n == 1);
     a.pr.tab = (n == 5) as usize;
     a.au.ansicht = [0, 1, 0, 2, 3, 0][n.min(5) as usize];

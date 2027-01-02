@@ -10,10 +10,10 @@ use eframe::egui::*;
 
 /// „NVIDIA GeForce RTX 5060 Laptop GPU“ → „RTX 5060“
 pub fn kurzname(n: &str) -> String { let n = n.replace("Laptop GPU", "").replace("NVIDIA GeForce ", "").replace("NVIDIA ", "").replace("(R)", "").replace("(TM)", ""); n.split_whitespace().collect::<Vec<_>>().join(" ") }
-pub const TEILE: [(Teil, &str); 8] = [(Teil::Alle, "Alle"), (Teil::Cpu, "CPU"), (Teil::Gpu, "GPU"), (Teil::Ram, "RAM"), (Teil::Strom, "Strom & Akku"), (Teil::Platten, "Festplatten"), (Teil::Display, "Display"), (Teil::Board, "Mainboard")];
+pub const TEILE: [(Teil, &str); 9] = [(Teil::Alle, "Alle"), (Teil::Cpu, "CPU"), (Teil::Gpu, "GPU"), (Teil::Ram, "RAM"), (Teil::Strom, "Strom & Akku"), (Teil::Platten, "Festplatten"), (Teil::Display, "Display"), (Teil::Luefter, "Lüfter"), (Teil::Board, "Mainboard")];
 /// Reiter innerhalb eines Bauteils
 pub fn reiter_von(t: Teil) -> &'static [(u8, &'static str)] {
-    match t { Teil::Cpu | Teil::Gpu | Teil::Ram => &[(0, "Überblick"), (1, "Alle Werte"), (2, "Tests")], Teil::Strom => &[(0, "Überblick"), (3, "Regler"), (4, "Modi vergleichen"), (1, "Alle Werte"), (2, "Tests")], Teil::Platten => &[(0, "Zustand"), (5, "Speicher aufräumen"), (6, "Datenträgerverwaltung"), (1, "Alle Werte"), (2, "Tests")], Teil::Board => &[(0, "Überblick"), (1, "Alle Werte")], _ => &[] }
+    match t { Teil::Cpu | Teil::Gpu | Teil::Ram => &[(0, "Überblick"), (1, "Alle Werte"), (2, "Tests")], Teil::Strom => &[(0, "Überblick"), (3, "Regler"), (4, "Modi vergleichen"), (1, "Alle Werte"), (2, "Tests")], Teil::Platten => &[(0, "Zustand"), (5, "Speicher aufräumen"), (6, "Datenträgerverwaltung"), (7, "Optimieren"), (8, "Datenrettung"), (1, "Alle Werte"), (2, "Tests")], Teil::Board => &[(0, "Überblick"), (1, "Alle Werte")], _ => &[] }
 }
 #[derive(Default)]
 pub struct SeitePc {
@@ -75,7 +75,7 @@ pub fn sensortreiber(ui: &mut Ui, g: &mut Gemeinsam, d: &Daten) {
         ui.set_width(ui.available_width());
         ui.label(fett(if treiber { "CPU-Sensoren freischalten" } else { "CPU-Sensoren" }, 16.0));
         if treiber {
-            leise(ui, "Windows gibt CPU-Temperatur und Lüfter nur über einen Treiber heraus. Rigly nutzt dafür PawnIO, das auch LibreHardwareMonitor verwendet. Die Einrichtung läuft einmalig über winget. Ohne den Treiber zeigt Rigly, falls vorhanden, nur einen groben Wert vom Mainboard.");
+            leise(ui, "Windows gibt CPU-Temperatur und Lüfter nur über einen Treiber heraus. Rigly nutzt dafür PawnIO, das auch LibreHardwareMonitor verwendet. Die Einrichtung läuft einmalig über winget. Ohne den Treiber bleibt die Temperatur unbekannt.");
             if haupt(ui, "Sensortreiber einrichten").clicked() {
                 g.frag("Sensortreiber PawnIO installieren?", "Es wird das Paket „namazso.PawnIO“ aus der winget-Quelle geladen und installiert. Das ist ein signierter Treiber, der beim Auslesen der Sensoren im Windows-Kern läuft. Du kannst ihn später unter „Deinstallieren“ wieder entfernen.", "Installieren", false, |g| {
                     g.befehl("Sensortreiber einrichten", vec![crate::updates::winget("PawnIO installieren", &["install", "--id", "namazso.PawnIO", "-e", "--source", "winget"])]);
@@ -94,7 +94,7 @@ impl App {
         let mut k = vec![format!("{:.0} % Last", d.cpu)];
         if let Some(w) = d.cpu_watt { k.push(format!("{w:.0} W")); }
         if d.mhz > 0 { k.push(format!("{} GHz", zahl(d.mhz as f64 / 1000.0, 1))); }
-        v.push(Kachel { t: Teil::Cpu, b: Bild::Cpu, name: "CPU", sub: d.cpu_name.trim().into(), gross: if d.cpu_temp.is_some() { format!("{}{}", if d.temp_grob { "ca. " } else { "" }, grad(d.cpu_temp)) } else { format!("{:.0} %", d.cpu) }, anteil: Some((d.cpu / 100.0, ak)), klein: k.join(", "), marke: heiss(d.cpu_temp, 88.0, 97.0).unwrap_or_else(ok) });
+        v.push(Kachel { t: Teil::Cpu, b: Bild::Cpu, name: "CPU", sub: d.cpu_name.trim().into(), gross: if d.cpu_temp.is_some() { grad(d.cpu_temp) } else { format!("{:.0} %", d.cpu) }, anteil: Some((d.cpu / 100.0, ak)), klein: k.join(", "), marke: heiss(d.cpu_temp, 88.0, 97.0).unwrap_or_else(|| if d.langsam >= 3 { ("wird gebremst".into(), MITTEL) } else { ok() }) });
         if let Some(g) = d.gpus.iter().find(|g| g.nvidia).or(d.gpus.first()) {
             let mut k = vec![format!("{:.0} % Last", g.last)];
             if let Some(w) = g.watt { k.push(format!("{w:.0} W")); }
@@ -143,6 +143,7 @@ impl App {
             Teil::Strom => (Bild::Akku, "Strom & Akku", "Energiemodi, Laden, Verbrauch und wer am Akku saugt.".into()),
             Teil::Platten => (Bild::Nvme, "Festplatten", format!("{} {}", d.ssds.len(), if d.ssds.len() == 1 { "Laufwerk" } else { "Laufwerke" })),
             Teil::Display => (Bild::Schirm, "Display", match self.pc.schirme.da.as_ref().map(|s| s.len()) { Some(1) => "1 Bildschirm".into(), Some(n) => format!("{n} Bildschirme"), None => String::new() }),
+            Teil::Luefter => (Bild::Gpu, "Lüfter", "Drehzahlen, volle Drehzahl und eigene Kurven je Energiemodus.".into()),
             _ => (Bild::Mainboard, "Mainboard & Anschlüsse", "BIOS, Lüfter, USB-Geräte und alles, was Windows sonst über den Rechner weiß.".into()),
         };
         ui.horizontal(|ui| { bild_ui(ui, b, vec2(84.0, 50.0)); ui.add_space(4.0); ui.vertical(|ui| { ui.spacing_mut().item_spacing.y = 2.0; ui.add_space(2.0); ui.heading(n); let c = schwach(ui); ui.add(Label::new(RichText::new(u).color(c)).truncate()); }); });
@@ -161,6 +162,9 @@ impl App {
             (Teil::Strom, _) => rollen(ui, |ui| self.wi.energie(ui, &mut self.g)),
             (Teil::Platten, 5) => self.speicherseite(ui),
             (Teil::Platten, 6) => rollen(ui, |ui| self.pl.zeigen(ui, &mut self.g)),
+            (Teil::Platten, 7) => rollen(ui, |ui| self.optim.zeigen(ui, &mut self.g)),
+            (Teil::Platten, 8) => self.ret.zeigen(ui, &mut self.g),
+            (Teil::Luefter, _) => rollen(ui, |ui| crate::luefter::seite(ui, &mut self.g, &d)),
             (Teil::Platten, _) => rollen(ui, |ui| self.pc_platten(ui, &d)),
             (Teil::Display, _) => rollen(ui, |ui| self.pc_display(ui)),
             _ => rollen(ui, |ui| self.pc_board(ui, &d)),
@@ -238,7 +242,7 @@ impl App {
         let max = |g: &str, n: &str| stat(d, Teil::Cpu, g, n);
         let tm = d.werte.iter().filter(|s| s.w.teil == Teil::Cpu && s.w.gruppe == "Temperaturen" && !s.w.name.starts_with("Abstand")).map(|s| s.max).reduce(f32::max);
         ui.horizontal(|ui| {
-            wert_gross(ui, b, "Temperatur", &format!("{}{}", if d.temp_grob && d.cpu_temp.is_some() { "ca. " } else { "" }, grad(d.cpu_temp)), &tm.map(|t| format!("höchstens {t:.0} °C seit dem Start")).unwrap_or("braucht den Sensortreiber".into()), None);
+            wert_gross(ui, b, "Temperatur", &if d.cpu_temp.is_some() { grad(d.cpu_temp) } else { "unbekannt".into() }, &tm.map(|t| format!("höchstens {t:.0} °C seit dem Start")).unwrap_or("braucht den Sensortreiber".into()), None);
             wert_gross(ui, b, "Auslastung", &format!("{:.0} %", d.cpu), &max("Auslastung", "Alle Kerne").map(|s| format!("im Schnitt {:.0} %", s.schnitt())).unwrap_or_default(), None);
             wert_gross(ui, b, "Takt", &if d.mhz > 0 { format!("{} GHz", zahl(d.mhz as f64 / 1000.0, 2)) } else { "–".into() }, &max("Takt", "Durchschnitt aller Kerne").map(|s| format!("bisher bis {} GHz", zahl(s.max as f64 / 1000.0, 2))).unwrap_or_default(), None);
             wert_gross(ui, b, "Verbrauch", &d.cpu_watt.map(|w| format!("{} W", zahl(w as f64, 1))).unwrap_or("–".into()), &max("Verbrauch", "Gesamter Prozessor").map(|s| format!("bisher bis {:.0} W", s.max)).unwrap_or_default(), None);
@@ -248,10 +252,8 @@ impl App {
             ui.horizontal(|ui| { ui.label(fett("Verlauf", 16.0)); ui.with_layout(Layout::right_to_left(Align::Center), |ui| legende(ui, &[(ak, "Auslastung"), (SCHLECHT, "Temperatur")])); });
             kurve(ui, &[(&d.v.cpu, ak), (&d.v.cpu_temp, SCHLECHT)], 100.0, vec2(ui.available_width(), 110.0));
             // Bremst er?
-            let mut gr = vec![];
-            if naehe(d).is_some_and(|n| n <= 2.0) { gr.push("er ist an seiner Temperaturgrenze".to_string()); }
-            if let Some(l) = d.limit.filter(|l| *l < 99.5) { gr.push(format!("Windows oder die Firmware erlaubt gerade nur {l:.0} % der Leistung")); }
-            if gr.is_empty() { if d.limit.is_some() { ui.horizontal(|ui| { sym_ui(ui, Sym::Haken, 16.0, GUT); leise(ui, "Der Prozessor wird gerade nicht gebremst."); }); } } else { hinweis(ui, MITTEL, &format!("Der Prozessor wird gerade gebremst: {}.", gr.join(" und "))); }
+            let gr = bremst(d, self.g.modus.is_some_and(|m| m.windows == 0));
+            if gr.is_empty() { if d.limit.is_some() || d.basis > 0 { ui.horizontal(|ui| { sym_ui(ui, Sym::Haken, 16.0, GUT); leise(ui, "Der Prozessor wird gerade nicht gebremst."); }); } } else { hinweis(ui, MITTEL, &format!("Der Prozessor wird gerade gebremst: {}.", gr.join(" und "))); }
         });
         let mut auf = false;
         ui.columns(2, |c| {

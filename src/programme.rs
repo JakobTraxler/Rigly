@@ -163,7 +163,54 @@ pub fn alle_deinstallieren(v: &[Prg], punkt: bool, f: &Fortschritt) -> Erg<Ausga
     }
     Ok(a)
 }
+// ---- Steam: Spiele lassen sich sonst nur mit Anmeldung entfernen
+/// Spielnummer, wenn das Programm über Steam läuft
+pub fn steam_nr(befehl: &str) -> Option<u32> { let b = befehl.to_lowercase(); b.contains("steam").then(|| b.split_once("steam://uninstall/"))??.1.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok() }
+/// Wert aus Steams Textformat: "name"  "Wert"
+fn vdf(t: &str, n: &str) -> Vec<String> {
+    t.lines().filter_map(|z| { let v: Vec<&str> = z.trim().split('"').collect(); (v.len() >= 5 && v[1].eq_ignore_ascii_case(n)).then(|| v[3].replace(r"\\", r"\")) }).collect()
+}
+/// Alles, was zu einem Spiel in Steams Bibliotheken liegt. Spielstände (userdata) bleiben.
+pub fn steam_ordner(steam: &Path, nr: u32) -> Vec<PathBuf> {
+    let mut b = vec![steam.to_path_buf()];
+    for d in [r"steamapps\libraryfolders.vdf", r"config\libraryfolders.vdf"] { b.extend(vdf(&std::fs::read_to_string(steam.join(d)).unwrap_or_default(), "path").into_iter().map(PathBuf::from)); }
+    let (mut v, mut da): (Vec<PathBuf>, HashSet<String>) = (vec![], HashSet::new());
+    for o in b {
+        let a = o.join("steamapps");
+        if !da.insert(a.display().to_string().to_lowercase()) { continue; }
+        let m = a.join(format!("appmanifest_{nr}.acf"));
+        let Ok(t) = std::fs::read_to_string(&m) else { continue };
+        // Der Ordnername kommt aus einer Datei: nur ein einzelner Name direkt unter „common“ zählt
+        if let Some(n) = vdf(&t, "installdir").first().filter(|n| !n.trim().is_empty() && !n.contains(['\\', '/', ':']) && n.as_str() != "." && n.as_str() != "..") { v.push(a.join("common").join(n)); }
+        v.extend([a.join("shadercache").join(nr.to_string()), a.join("workshop").join("content").join(nr.to_string()), a.join("downloading").join(nr.to_string()), m]);
+    }
+    v.retain(|p| p.symlink_metadata().is_ok());
+    v
+}
+fn steam_weg(p: &Prg, nr: u32, vor: &str, f: &Fortschritt) -> Erg<bool> {
+    let steam = [(Wurzel::Hklm, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"), (Wurzel::Hkcu, r"SOFTWARE\Valve\Steam", "SteamPath")].iter().filter_map(|(w, k, n)| reg::auf(*w, k).map(|k| reg::text(&k, n).replace('/', "\\"))).chain(zerlegen(&p.befehl, |x| x.is_file()).and_then(|x| x.0.parent().map(|o| o.display().to_string())))
+        .map(PathBuf::from).find(|o| o.join("steamapps").is_dir());
+    let mut v = steam.as_deref().map(|s| steam_ordner(s, nr)).unwrap_or_default();
+    // Ohne Eintrag bei Steam zählt der Ort aus der Programmliste, aber nur, wenn er wirklich ein Spielordner ist
+    let ort = PathBuf::from(&p.ort);
+    if !v.iter().any(|x| norm(x) == norm(&ort)) && ort.is_dir() && norm(&ort).is_some_and(|o| o.rsplit_once('\\').is_some_and(|x| x.0.ends_with(r"steamapps\common"))) { v.push(ort); }
+    log(&format!("Steam-Spiel {nr} ({}): {v:?}", p.name));
+    // Ein laufendes Steam schreibt seine Liste sonst wieder zurück
+    let laeuft = || { let mut s = sysinfo::System::new().ok()?; s.refresh_processes(sysinfo::ProcessesToUpdate::All, true); Some(s.processes().values().any(|p| p.name().to_string_lossy().eq_ignore_ascii_case("steam.exe"))) };
+    if laeuft() == Some(true) {
+        f.sag(format!("{vor}Steam wird beendet …"));
+        if let Some(s) = &steam { let _ = still(s.join("steam.exe")).arg("-shutdown").spawn(); }
+        for _ in 0..60 { if f.ab() { return Err("Abgebrochen.".into()); } std::thread::sleep(std::time::Duration::from_millis(500)); if laeuft() != Some(true) { break; } }
+        if laeuft() == Some(true) { return Err("Steam läuft noch. Bitte Steam ganz beenden (rechts unten neben der Uhr) und noch einmal versuchen.".into()); }
+    }
+    if f.ab() { return Err("Abgebrochen.".into()); }
+    f.sag(format!("{vor}{} wird ohne Steam entfernt. Bei großen Spielen dauert das etwas …", p.name));
+    if !v.is_empty() { papierkorb(&v)?; }
+    if reg::auf(p.w(), &p.schluessel).is_some() { let (_, _, x) = reg::sichern_und_loeschen(&[Ziel { w: p.w(), pfad: p.schluessel.clone(), wert: None }], &format!("Steam {}", p.name))?; if !x.is_empty() { return Err(x.join("\n")); } }
+    Ok(true)
+}
 fn deinstallieren(p: &Prg, vor: &str, f: &Fortschritt) -> Erg<bool> {
+    if let Some(nr) = steam_nr(&p.befehl) { return steam_weg(p, nr, vor, f); }
     let halt = || f.ab() || f.weiter();
     let (exe, mut args) = zerlegen(&p.befehl, |x| x.is_file()).filter(|(e, _)| e.is_file())
         .ok_or("Der Deinstaller dieses Programms ist nicht mehr da. Du kannst direkt nach Resten suchen.")?;
@@ -491,6 +538,8 @@ pub struct SeiteProgramme {
     pub wahl: HashSet<String>,
     pub ass: Option<crate::assistent::Assistent>,
     pub jagen: bool,
+    steam_wartet: Vec<Prg>,
+    steam_ok: bool,
     app_sort: (usize, bool),
     pub app_gr: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>>>,
     app_misst: Option<Job<()>>,
@@ -540,6 +589,7 @@ impl SeiteProgramme {
     pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         self.liste.pruef();
         if self.liste.nie() { self.liste.start(|_| Ok(liste())); }
+        if std::mem::take(&mut g.steam_ja) { self.steam_ok = true; let v = std::mem::take(&mut self.steam_wartet); self.start(v, g); }
         if let Some(a) = &mut self.ass {
             let zu = a.zeigen(ui, g);
             if a.neu { a.neu = false; self.liste.start(|_| Ok(liste())); }
@@ -617,6 +667,14 @@ impl SeiteProgramme {
         if v.iter().any(|p| p.name.starts_with("Rigly")) {
             return g.sag("Rigly kann sich nicht selbst entfernen, während es läuft. Bitte über die Windows-Einstellungen deinstallieren.", false);
         }
+        // Steam-Spiele räumt Rigly selbst weg, also muss auch Rigly nachfragen
+        let spiele: Vec<String> = v.iter().filter(|p| steam_nr(&p.befehl).is_some()).map(|p| p.name.clone()).collect();
+        if !spiele.is_empty() && !self.steam_ok {
+            let t = format!("{}\n\nRigly entfernt Steam-Spiele ohne Steam, also auch ohne Anmeldung. Steam wird dafür beendet. Der Spielordner kommt in den Papierkorb; ist er dafür zu groß, fragt Windows, ob er endgültig gelöscht werden soll. Mods aus dem Workshop kommen mit weg. Spielstände im Spielordner gehen dabei verloren, die in der Cloud und im Ordner „userdata“ bleiben.", spiele.iter().map(|n| format!("• {n}")).collect::<Vec<_>>().join("\n"));
+            self.steam_wartet = v;
+            return g.frag(if spiele.len() == 1 { "Steam-Spiel entfernen?" } else { "Steam-Spiele entfernen?" }, t, "Entfernen", true, |g| g.steam_ja = true);
+        }
+        self.steam_ok = false;
         // Es öffnet sich der eigene Deinstaller des Programms, dort wird noch einmal bestätigt
         let alle = self.liste.da.clone().unwrap_or_default();
         // den Ordner jetzt merken: Nach dem Deinstallieren lässt er sich nicht mehr herleiten
@@ -683,6 +741,22 @@ mod tests {
         for (e, p) in [("Microsoft", "Microsoft Teams"), ("Common Files", "Common Files"), ("Git", "Git"), ("Google", "Google Chrome"), ("Adobe", "Adobe Lightroom"), ("Temp", "Temp"), ("Foto", "Fotobuch Programm Deluxe"), ("Fotob", "Fotobuch Programm"), ("NVIDIA Corporation", "NVIDIA Corporation"), ("", "")] {
             assert_eq!(passt(e, p), None, "{e} / {p}");
         }
+    }
+    #[test]
+    fn steam() {
+        assert_eq!(steam_nr(r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/220"#), Some(220));
+        assert_eq!(steam_nr(r#""C:\Program Files (x86)\Steam\uninstall.exe""#), None);
+        let o = env("TEMP").join("RiglySteam");
+        let _ = std::fs::remove_dir_all(&o);
+        let (a, b) = (o.join("Steam"), o.join("Zweite"));
+        for d in [a.join(r"steamapps\common\Half-Life 2"), b.join(r"steamapps\common\Spiel Zwei"), b.join(r"steamapps\workshop\content\33")] { std::fs::create_dir_all(d).unwrap(); }
+        std::fs::write(a.join(r"steamapps\libraryfolders.vdf"), format!("\"libraryfolders\"\n{{\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}", b.display().to_string().replace('\\', r"\\"))).unwrap();
+        for (x, nr, n) in [(&a, 220, "Half-Life 2"), (&b, 33, "Spiel Zwei"), (&b, 44, r"..\\.."), (&b, 55, "")] { std::fs::write(x.join(format!(r"steamapps\appmanifest_{nr}.acf")), format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"{nr}\"\n\t\"installdir\"\t\t\"{n}\"\n}}")).unwrap(); }
+        assert_eq!(steam_ordner(&a, 220), [a.join(r"steamapps\common\Half-Life 2"), a.join(r"steamapps\appmanifest_220.acf")]);
+        assert_eq!(steam_ordner(&a, 33), [b.join(r"steamapps\common\Spiel Zwei"), b.join(r"steamapps\workshop\content\33"), b.join(r"steamapps\appmanifest_33.acf")]);
+        // ein manipulierter oder leerer Ordnername darf nie mehr treffen als den Eintrag selbst
+        for nr in [44, 55] { assert_eq!(steam_ordner(&a, nr), [b.join(format!(r"steamapps\appmanifest_{nr}.acf"))]); }
+        let _ = std::fs::remove_dir_all(&o);
     }
     #[test]
     fn msi_nummer() {

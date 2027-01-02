@@ -40,13 +40,19 @@ Tests: `cargo test --target x86_64-pc-windows-gnu` (unter Windows oder mit Wine)
 | `src/mess.rs` | alle Messwerte mit Höchst- und Tiefstwert, Arbeitsspeicher, Bildschirme |
 | `src/laptop.rs` | Huawei-Modi, Ladegrenze, Windows-Energieregler |
 | `src/vergleich.rs` | Energiemodi vergleichen |
+| `src/luefter.rs` | Lüfter: Drehzahlen, volle Drehzahl, Kurven für Huawei und Lenovo |
+| `src/gesund.rs` | Gerätegesundheit |
+| `src/rettung_fs.rs`, `src/rettung.rs` | Datenrettung: Dateisysteme lesen, Abbild, Oberfläche |
+| `src/optimieren.rs` | Defragmentieren und TRIM |
+| `src/sicherheit.rs` | Windows Defender |
+| `src/grafiktreiber.rs` | Grafiktreiber vom Hersteller |
 | `src/wache.rs` | Lade-Erinnerung, Moduswechsel und Herunterfahren im Hintergrund |
 | `src/windows_seite.rs` | Reparatur, Abstürze, Entrümpeln, Akku & Energie |
 | `src/tests_hw.rs` | Tests & Benchmarks |
 | `src/gpu.rs` | Dauerlast und Speichertest auf der Grafikkarte (wgpu) |
 | `src/strom.rs` | Watt je Programm, Akkufresser, USB-Messung |
 | `src/start.rs` | Start ohne Nachfrage |
-| `sensor/` | Helfer für CPU-, RAM- und Lüftersensoren |
+| `sensor/` | Helfer für CPU-, RAM- und Lüftersensoren, regelt die Huawei-Lüfter samt Wächter |
 
 ## Daten
 
@@ -54,4 +60,4 @@ Einstellungen, Protokoll und Registry-Sicherungen liegen in `%LOCALAPPDATA%\Rigl
 
 ## Fremdteile
 
-`sensor/lib` enthält LibreHardwareMonitorLib 0.9.6 (MPL 2.0, Text in `sensor/lib/LICENSE`) samt HidSharp, RAMSPDToolkit, DiskInfoToolkit, BlackSharp.Core und Bibliotheken von Microsoft. Quelle: PyPI-Paket HardwareMonitor 1.2.1.
+`sensor/lib` enthält LibreHardwareMonitorLib 0.9.6 (MPL 2.0, Text in `sensor/lib/LICENSE`) samt HidSharp, RAMSPDToolkit, DiskInfoToolkit, BlackSharp.Core und Bibliotheken von Microsoft. Quelle: PyPI-Paket HardwareMonitor 1.2.1. `assets/nvidia.json` stammt aus [nvidia-data](https://github.com/ZenitH-AT/nvidia-data) (gemeinfrei).

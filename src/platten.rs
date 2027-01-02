@@ -165,13 +165,13 @@ fn roh(p: &Platte, schreiben: bool) -> Erg<std::fs::File> {
     if g != p.groesse { return Err(format!("Das Laufwerk meldet eine andere Größe als vorher ({} statt {}). Es wurde nichts verändert.", gr_dez(g), gr_dez(p.groesse))); }
     Ok(d)
 }
-fn ioctl_datei(d: &std::fs::File, code: u32, aus: &mut [u8]) -> Option<usize> {
+pub fn ioctl_datei(d: &std::fs::File, code: u32, aus: &mut [u8]) -> Option<usize> {
     use std::os::windows::io::AsRawHandle;
     let mut n = 0;
     unsafe { windows::Win32::System::IO::DeviceIoControl(windows::Win32::Foundation::HANDLE(d.as_raw_handle()), code, None, 0, (!aus.is_empty()).then_some(aus.as_mut_ptr() as _), aus.len() as u32, Some(&mut n), None) }.ok()?;
     Some(n as usize)
 }
-fn groesse_von(d: &std::fs::File) -> Option<u64> { let mut b = [0u8; 8]; ioctl_datei(d, 0x7405C, &mut b)?; Some(u64::from_le_bytes(b)) }
+pub fn groesse_von(d: &std::fs::File) -> Option<u64> { let mut b = [0u8; 8]; ioctl_datei(d, 0x7405C, &mut b)?; Some(u64::from_le_bytes(b)) }
 const BLOCK: usize = 4 << 20;
 fn dauer(s: f64) -> String { if s < 90.0 { format!("{s:.0} Sekunden") } else if s < 5400.0 { format!("{:.0} Minuten", s / 60.0) } else { format!("{} Stunden", zahl(s / 3600.0, 1)) } }
 /// Alles mit Nullen beschreiben, auf Wunsch danach zurücklesen

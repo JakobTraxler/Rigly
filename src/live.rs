@@ -138,11 +138,17 @@ pub struct Daten {
     pub cpu: f32,
     pub kerne: Vec<f32>,
     pub mhz: u32,
+    /// Grundtakt laut Windows
+    pub basis: u32,
+    /// Anteil der Zeit, in der gerechnet wird; anders als `cpu` unabhängig vom Takt
+    pub cpu_zeit: f32,
+    /// so viele Sekunden schon unter dem Grundtakt, obwohl der Prozessor voll beschäftigt ist
+    pub langsam: u32,
+    /// Wärmezone des Mainboards: sagt nichts über den Prozessor
+    pub zone: Option<f32>,
     pub ram_ges: u64,
     pub ram_belegt: u64,
     pub cpu_temp: Option<f32>,
-    /// Herkunft ist nur die grobe Windows-Wärmezone
-    pub temp_grob: bool,
     pub ram_temp: Option<f32>,
     pub cpu_watt: Option<f32>,
     pub gpus: Vec<Gpu>,
@@ -174,11 +180,12 @@ pub struct Live {
     pub sensor_neu: Arc<AtomicBool>,
     /// niedrigste und höchste Werte neu beginnen
     pub werte_neu: Arc<AtomicBool>,
+    pub helfer: crate::hw::Helfer,
 }
 
 impl Live {
     pub fn start(ctx: eframe::egui::Context) -> Self {
-        let l = Live { d: Default::default(), sensor_neu: Arc::new(AtomicBool::new(true)), werte_neu: Default::default() };
+        let l = Live { d: Default::default(), sensor_neu: Arc::new(AtomicBool::new(true)), werte_neu: Default::default(), helfer: Default::default() };
         #[cfg(feature = "demo")]
         {
             *sperre(&l.d) = crate::demo::daten();
@@ -202,9 +209,10 @@ impl Live {
         let mut gpu = crate::hw::GpuMesser::neu();
         let mut last = crate::hw::PdhGpu::neu();
         let mut zone = crate::hw::Waermezone::neu();
-        let helfer = crate::hw::Helfer::default();
+        let helfer = self.helfer.clone();
         let mut cpu = crate::hw::CpuLast::neu();
         let cpu_name = crate::reg::auf(crate::reg::Wurzel::Hklm, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0").map(|k| crate::reg::text(&k, "ProcessorNameString")).unwrap_or_default();
+        let basis = crate::reg::auf(crate::reg::Wurzel::Hklm, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0").and_then(|k| k.get_u32("~MHz").ok()).unwrap_or(0);
         let mut zaehler = crate::hw::Energiezaehler::neu();
         let mut lerner = Lerner::neu();
         let mut verteiler = crate::strom::Verteiler::default();
@@ -266,6 +274,9 @@ impl Live {
                 d.kerne = last_kerne.1;
                 if d.cpu_name.is_empty() { d.cpu_name = cpu_name.clone(); }
                 d.mhz = crate::hw::takt().unwrap_or(0);
+                d.basis = basis;
+                d.cpu_zeit = cpu.3;
+                d.langsam = if zu_langsam(d.cpu_zeit, d.mhz, basis) { d.langsam + 1 } else { 0 };
                 d.ram_ges = sys.total_memory();
                 d.ram_belegt = sys.used_memory();
                 d.laufzeit = System::uptime().unwrap_or(0);
@@ -274,8 +285,9 @@ impl Live {
                     bevorzugt.iter().find_map(|b| v.iter().find(|s| s.n.contains(b))).map(|s| s.w).or_else(|| v.iter().map(|s| s.w).reduce(f32::max))
                 };
                 let genau = temp("Cpu", &["Package", "Tctl", "Core Max", "Average"]);
-                d.temp_grob = genau.is_none();
-                d.cpu_temp = genau.or_else(|| zone.lesen());
+                // Die Wärmezone von Windows gehört oft gar nicht zum Prozessor. Lieber „unbekannt“ als eine falsche Zahl.
+                d.cpu_temp = genau.or_else(|| sens.iter().find(|s| s.a == "Huawei" && s.t == "Temperature" && s.w > 1.0).map(|s| s.w));
+                d.zone = zone.lesen();
                 d.ram_temp = temp("Memory", &[]);
                 d.cpu_watt = sens.iter().find(|s| s.a == "Cpu" && s.t == "Power" && s.n.contains("Package") && s.w > 0.0).map(|s| s.w).or(energie);
                 d.sensoren = sens;
@@ -311,8 +323,8 @@ impl Live {
                     dazu(&mut d.v.eingang, b.eingang.unwrap_or(0.0));
                 }
                 d.kern_schnell = if arten.len() == d.kerne.len() { arten.clone() } else { vec![] };
-                d.luefter = d.sensoren.iter().filter(|s| s.a == "Lenovo" && s.t == "Fan").map(|s| s.w).collect();
-                d.sensoren.retain(|s| s.a != "Lenovo");
+                d.luefter = d.sensoren.iter().filter(|s| matches!(s.a.as_str(), "Lenovo" | "Huawei") && s.t == "Fan").map(|s| s.w).collect();
+                d.sensoren.retain(|s| !matches!(s.a.as_str(), "Lenovo" | "Huawei"));
                 let gw = d.gpus.iter().filter(|g| g.nvidia).filter_map(|g| g.watt).reduce(|a, b| a + b);
                 d.strom = verteiler.schritt(&mut prozesse, d.cpu_watt, gw, d.bilanz.verbrauch);
                 d.prozesse = prozesse;
@@ -349,6 +361,8 @@ impl Live {
         }
     }
 }
+/// Voll beschäftigt und trotzdem deutlich unter dem Grundtakt: dann bremst etwas
+fn zu_langsam(zeit: f32, mhz: u32, basis: u32) -> bool { zeit > 70.0 && mhz > 0 && basis > 0 && (mhz as f32) < basis as f32 * 0.93 }
 /// CPU-Anteil am ganzen Prozessor aus der verbrauchten Rechenzeit (ms) seit der letzten Messung
 fn anteil(alt: &HashMap<(u32, u64), u64>, id: (u32, u64), jetzt: u64, dt: f64, kerne: f32) -> f32 {
     alt.get(&id).map(|a| (jetzt.saturating_sub(*a) as f64 / 1000.0 / dt / kerne as f64 * 100.0).clamp(0.0, 100.0) as f32).unwrap_or(0.0)
@@ -473,6 +487,11 @@ mod tests {
         let mut b: Vec<_> = baum(&v, 10).iter().map(|x| x.pid).collect();
         b.sort();
         assert_eq!(b, [10, 11, 13]);
+    }
+    #[test]
+    fn bremsen_erkennen() {
+        assert!(zu_langsam(100.0, 2000, 2712), "Werkstatt-PC: i5-6400 bei 100 °C");
+        assert!(!zu_langsam(100.0, 3100, 2712) && !zu_langsam(10.0, 800, 2712) && !zu_langsam(100.0, 0, 2712));
     }
     #[test]
     fn cpu_anteil() {

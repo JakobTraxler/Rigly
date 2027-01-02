@@ -69,7 +69,7 @@ impl App {
             return;
         }
         if ruhe < nach * 60 { w.aus_fertig = false; w.frage.da = None; return; }
-        if w.aus_fertig || self.g.kon.laeuft() || !self.te.frei() || self.pc.modi.lauf.is_some() || beschaeftigt(&d).is_some() { w.frage.da = None; return; }
+        if w.aus_fertig || self.g.kon.laeuft() || !self.te.frei() || self.ges.laeuft() || self.pc.modi.lauf.is_some() || beschaeftigt(&d).is_some() { w.frage.da = None; return; }
         // Fragt Windows, ob ein Video, Musik oder ein Programm den PC wach hält
         match w.frage.da {
             Some(false) if w.geprueft.is_some_and(|g| g.elapsed().as_secs() < 20) => { w.frage.da = None; w.aus = Some(Instant::now()); melden("Der PC fährt gleich herunter", "In einer Minute, weil niemand ihn benutzt. Maus bewegen bricht ab."); }

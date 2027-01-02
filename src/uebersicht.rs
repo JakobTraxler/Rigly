@@ -17,11 +17,43 @@ const ALLE: &[(&str, &str, u8, bool, Seite)] = &[
     ("gpu0", "Grafik 1", 4, true, Seite::Pc(Teil::Gpu, 0)), ("gpu1", "Grafik 2", 4, true, Seite::Pc(Teil::Gpu, 0)), ("netz", "Netzwerk", 4, true, Seite::Netzwerk),
     ("tasks", "Taskmanager", 8, true, Seite::Prozesse), ("modus", "Energiemodus", 4, true, Seite::Pc(Teil::Strom, 0)),
     ("auffaellig", "Was fällt auf?", 12, true, Seite::Uebersicht), ("laufwerke", "Laufwerke", 6, true, Seite::Pc(Teil::Platten, 0)), ("zustand", "Zustand", 6, true, Seite::Pc(Teil::Platten, 0)),
-    ("leistung", "CPU und GPU zusammen", 8, false, Seite::Pc(Teil::Alle, 0)), ("plattentempo", "Datenträger-Tempo", 4, false, Seite::Pc(Teil::Platten, 0)), ("luefter", "Lüfter", 4, false, Seite::Pc(Teil::Board, 0)),
+    ("leistung", "CPU und GPU zusammen", 8, false, Seite::Pc(Teil::Alle, 0)), ("plattentempo", "Datenträger-Tempo", 4, false, Seite::Pc(Teil::Platten, 0)), ("luefter", "Lüfter", 4, true, Seite::Pc(Teil::Luefter, 0)),
     ("verbraucher", "Größte Verbraucher", 6, false, Seite::Prozesse), ("temperaturen", "Temperaturen", 6, false, Seite::Pc(Teil::Alle, 0)), ("updates", "Updates", 6, false, Seite::Updates)];
 /// Kacheln, die es vor 0.6.0 nicht gab, einmal in eine schon vorhandene Übersicht legen
 pub fn neue(v: &mut Vec<Kachel>) {
     for (id, b, ganz_vorn) in [("aktionen", 12, true), ("tasks", 8, false), ("modus", 4, false)] { if !v.iter().any(|k| k.id == id) { let k = Kachel { id: id.into(), breite: b }; if ganz_vorn { v.insert(0, k); } else { v.push(k); } } }
+}
+/// Seit 0.7.0 gehört die Lüfter-Kachel dazu; einmal ergänzen, danach entscheidet der Nutzer
+pub fn neue_07(v: &mut Vec<Kachel>) { if !v.iter().any(|k| k.id == "luefter") { v.push(Kachel { id: "luefter".into(), breite: 4 }); } }
+pub const TAKTE: [(u32, &str); 4] = [(0, "live"), (5, "alle 5 s"), (10, "alle 10 s"), (60, "jede Minute")];
+/// Hält die Reihenfolge einer Programmliste eine Weile fest. Die Zahlen daneben laufen weiter.
+#[derive(Default)]
+pub struct Ruhe { folge: Vec<(u32, u64)>, schnitt: HashMap<(u32, u64), f32>, sort: u8, seit: f64, takt: u64 }
+impl Ruhe {
+    pub fn ordnen(&mut self, z: &mut [Zeile], wert: &dyn Fn(&Zeile) -> f32, sort: u8, pause: u32, jetzt: f64, takt: u64) {
+        let id = |x: &Zeile| (x.haupt.pid, x.haupt.start);
+        if sort != self.sort { self.schnitt.clear(); }
+        if takt != self.takt || self.schnitt.is_empty() {
+            self.takt = takt;
+            // gleitender Schnitt über etwa die gewählte Zeit
+            let a = if pause == 0 { 1.0 } else { 2.0 / (pause as f32 + 1.0) };
+            let alt = std::mem::take(&mut self.schnitt);
+            self.schnitt = z.iter().map(|x| { let w = wert(x); (id(x), alt.get(&id(x)).map(|o| o + (w - o) * a).unwrap_or(w)) }).collect();
+        }
+        if sort != self.sort || self.folge.is_empty() || jetzt - self.seit >= pause as f64 || jetzt < self.seit {
+            self.sort = sort;
+            self.seit = jetzt;
+            let platz: HashMap<_, _> = self.folge.iter().enumerate().map(|(i, x)| (*x, i)).collect();
+            let mut v: Vec<_> = z.iter().map(id).collect();
+            // winzige Unterschiede zählen nicht: dann bleibt die alte Reihenfolge
+            let grob = |k: &(u32, u64)| { let w = self.schnitt.get(k).copied().unwrap_or(0.0); if sort == 1 { (w / 5e7).round() } else { (w * 2.0).round() } };
+            v.sort_by(|a, b| grob(b).total_cmp(&grob(a)).then(platz.get(a).unwrap_or(&usize::MAX).cmp(platz.get(b).unwrap_or(&usize::MAX))).then(self.schnitt[b].total_cmp(&self.schnitt[a])));
+            self.folge = v;
+        }
+        let platz: HashMap<_, _> = self.folge.iter().enumerate().map(|(i, x)| (*x, i)).collect();
+        // Hängendes sofort nach oben, neue Programme vorerst ans Ende
+        z.sort_by(|a, b| b.haupt.haengt.cmp(&a.haupt.haengt).then(platz.get(&id(a)).unwrap_or(&usize::MAX).cmp(platz.get(&id(b)).unwrap_or(&usize::MAX))));
+    }
 }
 pub fn standard() -> Vec<Kachel> {
     ALLE.iter().filter(|a| a.3).map(|a| Kachel { id: a.0.into(), breite: a.2 }).collect()
@@ -173,7 +205,7 @@ fn inhalt(ui: &mut Ui, id: &str, g: &mut Gemeinsam, d: &Daten) {
             let mut z = vec![];
             if d.mhz > 0 { z.push(format!("{} GHz", zahl(d.mhz as f64 / 1000.0, 2))); }
             if let Some(w) = d.cpu_watt { z.push(format!("{w:.0} W")); }
-            mit_ring(ui, "Prozessor", d.cpu, format!("{}{}", if d.temp_grob && d.cpu_temp.is_some() { "ca. " } else { "" }, grad(d.cpu_temp)), z.join(" · "), &[(&d.v.cpu, ak)], ak);
+            mit_ring(ui, "Prozessor", d.cpu, if d.cpu_temp.is_some() { grad(d.cpu_temp) } else { format!("{:.0} %", d.cpu) }, z.join(" · "), &[(&d.v.cpu, ak)], ak);
         }
         "ram" => {
             let w = d.ram_belegt as f32 / d.ram_ges.max(1) as f32 * 100.0;
@@ -234,17 +266,23 @@ fn inhalt(ui: &mut Ui, id: &str, g: &mut Gemeinsam, d: &Daten) {
             let mut sort = ui.data(|x| x.get_temp::<u8>(sid)).unwrap_or(0);
             ui.horizontal(|ui| {
                 ui.label(fett("Taskmanager", 15.0));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| for (i, t) in [(2u8, "Strom"), (1, "RAM"), (0, "CPU")] { if ui.add(Button::selectable(sort == i, t).small()).clicked() { sort = i; } });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    for (i, t) in [(2u8, "Strom"), (1, "RAM"), (0, "CPU")] { if ui.add(Button::selectable(sort == i, t).small()).clicked() { sort = i; } }
+                    let vor = g.opt.tasks_takt;
+                    let n = |x: u32| TAKTE.iter().find(|t| t.0 == x).map(|t| t.1).unwrap_or("alle 5 s");
+                    ComboBox::from_id_salt("tasks_takt").selected_text(n(vor)).width(96.0).show_ui(ui, |ui| for (s, t) in TAKTE { ui.selectable_value(&mut g.opt.tasks_takt, s, t); }).response.on_hover_text("Wie oft sich die Reihenfolge ändert. Die Zahlen laufen immer live mit.");
+                    if g.opt.tasks_takt != vor { g.opt.speichern(); }
+                });
             });
             ui.data_mut(|x| x.insert_temp(sid, sort));
             let mut z = gruppieren(&d.prozesse, &windir().to_string_lossy());
             let w = |x: &Zeile| match sort { 0 => x.cpu, 1 => x.ram as f32, _ => x.watt.unwrap_or(0.0) };
-            // hängende Programme immer zuerst
-            z.sort_by(|a, b| b.haupt.haengt.cmp(&a.haupt.haengt).then(w(b).total_cmp(&w(a))));
+            z.retain(|x| x.art != Art::Windows);
+            g.ruhe.0.ordnen(&mut z, &w, sort, g.opt.tasks_takt, g.zeit, d.takt);
             let kid = Id::unique("tasks_weg");
             let sicher = ui.data(|x| x.get_temp::<(u32, f64)>(kid)).filter(|x| g.zeit - x.1 < 4.0);
             ui.spacing_mut().item_spacing.y = 4.0;
-            for x in z.iter().filter(|x| x.art != Art::Windows).take(6) {
+            for x in z.iter().take(6) {
                 ui.horizontal(|ui| {
                     g.sym.zeigen(ui, &x.haupt.exe.as_ref().map(|e| e.display().to_string()).unwrap_or_default(), &x.haupt.name, 18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -298,10 +336,11 @@ fn inhalt(ui: &mut Ui, id: &str, g: &mut Gemeinsam, d: &Daten) {
             kurve(ui, &[(&d.v.lesen, ak), (&d.v.schreiben, BLAU)], max, vec2(ui.available_width(), 54.0));
         }
         "luefter" => {
+            crate::luefter::voll_knopf(ui, g, true);
             ui.label(fett("Lüfter", 15.0));
-            let v: Vec<_> = d.werte.iter().filter(|s| s.w.gruppe.ends_with("Lüfter") && s.w.w > 0.0).collect();
+            let v: Vec<_> = d.werte.iter().filter(|s| s.w.gruppe.ends_with("Lüfter")).collect();
             if v.is_empty() { leise(ui, "Dieser Rechner meldet keine Lüfterdrehzahl."); }
-            for s in v.iter().take(4) { rechts(ui, &s.w.name, |ui| { ui.label(fett(s.text(s.w.w), 14.0)); }); }
+            for s in v.iter().take(6) { rechts(ui, &s.w.name, |ui| { ui.label(fett(if s.w.w > 0.0 { s.text(s.w.w) } else { "steht".into() }, 14.0)); }); }
         }
         "auffaellig" => {
             ui.label(fett("Was fällt auf?", 16.0));
@@ -343,7 +382,7 @@ fn inhalt(ui: &mut Ui, id: &str, g: &mut Gemeinsam, d: &Daten) {
         "verbraucher" => {
             ui.label(fett("Größte Verbraucher", 16.0));
             let mut z = gruppieren(&d.prozesse, &windir().to_string_lossy());
-            z.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.ram.cmp(&a.ram)));
+            g.ruhe.1.ordnen(&mut z, &|x| x.cpu, 0, g.opt.tasks_takt, g.zeit, d.takt);
             for x in z.iter().take(5) {
                 ui.horizontal(|ui| {
                     g.sym.zeigen(ui, &x.haupt.exe.as_ref().map(|e| e.display().to_string()).unwrap_or_default(), &x.haupt.name, 18.0);
@@ -353,7 +392,7 @@ fn inhalt(ui: &mut Ui, id: &str, g: &mut Gemeinsam, d: &Daten) {
         }
         "temperaturen" => {
             ui.label(fett("Temperaturen", 16.0));
-            let mut v = vec![(format!("Prozessor{}", if d.temp_grob { " (ca.)" } else { "" }), d.cpu_temp)];
+            let mut v = vec![("Prozessor".to_string(), d.cpu_temp)];
             v.extend(d.gpus.iter().map(|g| (g.name.clone(), g.temp)));
             v.push(("Arbeitsspeicher".into(), d.ram_temp));
             v.extend(d.ssds.iter().map(|s| (s.name.clone(), s.temp)));
@@ -373,6 +412,24 @@ pub fn ca(w: Option<f32>, genau: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reihenfolge_bleibt_ruhig() {
+        let z = |v: &[(u32, f32)]| v.iter().map(|(p, c)| Zeile { art: Art::App, haupt: Proz { pid: *p, ..Default::default() }, teile: vec![], cpu: *c, ram: 0, io: 0, gpu: 0.0, watt: None }).collect::<Vec<_>>();
+        let f = |v: &[Zeile]| v.iter().map(|x| x.haupt.pid).collect::<Vec<_>>();
+        let mut r = Ruhe::default();
+        let mut lauf = |v: &[(u32, f32)], t: f64| { let mut x = z(v); r.ordnen(&mut x, &|x| x.cpu, 0, 5, t, t as u64 + 1); f(&x) };
+        assert_eq!(lauf(&[(1, 9.0), (2, 0.1), (3, 0.0)], 0.0), [1, 2, 3]);
+        // Kleinkram darf auch nach Ablauf der Zeit nichts verschieben
+        for t in 1..20 { assert_eq!(lauf(&[(1, 9.0), (2, (t % 2) as f32 * 0.1), (3, (t % 3) as f32 * 0.1)], t as f64), [1, 2, 3]); }
+        // echte Last kommt nach oben, aber erst mit der nächsten Runde
+        assert_eq!(lauf(&[(1, 9.0), (2, 0.0), (3, 60.0)], 19.5), [1, 2, 3]);
+        assert_eq!(lauf(&[(1, 9.0), (2, 0.0), (3, 60.0)], 25.0), [3, 1, 2]);
+        // Hängendes sofort
+        let mut x = z(&[(1, 9.0), (2, 0.0), (3, 60.0)]);
+        x[1].haupt.haengt = true;
+        r.ordnen(&mut x, &|x| x.cpu, 0, 5, 25.5, 99);
+        assert_eq!(f(&x), [2, 3, 1]);
+    }
     #[test]
     fn packen() {
         assert_eq!(zeilen(&[4, 4, 4, 12, 6, 6, 8, 6]), vec![vec![0, 1, 2], vec![3], vec![4, 5], vec![6], vec![7]]);

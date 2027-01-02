@@ -113,13 +113,15 @@ fn gpu_aufteilen(v: &[(String, f64)]) -> GpuTeile {
     (a, b, c)
 }
 /// CPU-Last wie im Windows-Taskmanager (berücksichtigt den Takt); ältere Windows-Versionen kennen nur „Processor Time“.
-pub struct CpuLast(Pdh, Pdh, (u64, u64));
+pub struct CpuLast(Pdh, Pdh, (u64, u64), /// zuletzt gemessener Anteil der Rechenzeit
+    pub f32);
 impl CpuLast {
     pub fn neu() -> Self {
-        Self(Pdh::neu(r"\Processor Information(*)\% Processor Utility"), Pdh::neu(r"\Processor Information(*)\% Processor Time"), (0, 0))
+        Self(Pdh::neu(r"\Processor Information(*)\% Processor Utility"), Pdh::neu(r"\Processor Information(*)\% Processor Time"), (0, 0), 0.0)
     }
     pub fn lesen(&mut self) -> (f32, Vec<f32>) {
         let (a, b) = (self.0.lesen(), self.1.lesen());
+        self.3 = cpu_aufteilen(&b).0;
         if a.is_empty() && b.is_empty() {
             // beschädigte Leistungsindikatoren kommen auf echten PCs vor: Last dann direkt aus den Systemzeiten
             let (mut l, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
@@ -661,8 +663,12 @@ pub fn akku() -> Option<Akku> {
 
 // ------------------------------------------------------------------ Sensor-Helfer (LibreHardwareMonitor-Bibliothek)
 #[derive(Clone, Default)]
-pub struct Helfer(Arc<Mutex<(Vec<Sensor>, String, u32)>>);
+pub struct Helfer(Arc<Mutex<(Vec<Sensor>, String, u32)>>, Arc<Mutex<(Option<std::process::ChildStdin>, String)>>);
 impl Helfer {
+    /// Befehl an die Lüfterregelung; false, wenn der Helfer nicht läuft
+    pub fn befehl(&self, b: &str) -> bool { use std::io::Write; let mut g = sperre(&self.1); let ok = g.0.as_mut().is_some_and(|k| writeln!(k, "luefter {b}").and_then(|_| k.flush()).is_ok()); log(&format!("Lüfter: {b}{}", if ok { "" } else { " (Helfer läuft nicht)" })); ok }
+    /// Nummer des Laufs und was die Lüfterregelung zuletzt gemeldet hat
+    pub fn regelung(&self) -> (u32, String) { (sperre(&self.0).2, sperre(&self.1).1.clone()) }
     pub fn stand(&self) -> (Vec<Sensor>, String) {
         let g = sperre(&self.0);
         (g.0.clone(), g.1.clone())
@@ -693,7 +699,7 @@ impl Helfer {
                 Ok(k) => k,
                 Err(e) => return sag(&format!("Sensor-Modul startet nicht: {e}")),
             };
-            let halten = k.stdin.take();
+            *sperre(&me.1) = (k.stdin.take(), String::new());
             let mut letzter = String::new();
             for z in std::io::BufReader::new(k.stdout.take().unwrap()).lines() {
                 let Ok(z) = z else { break };
@@ -701,7 +707,10 @@ impl Helfer {
                 if g.2 != lauf {
                     break;
                 }
-                if let Some(t) = z.strip_prefix("#") {
+                if let Some(t) = z.strip_prefix('!') {
+                    sperre(&me.1).1 = t.to_string();
+                    log(&format!("Lüfterregelung: {t}"));
+                } else if let Some(t) = z.strip_prefix("#") {
                     g.1 = t.to_string();
                     letzter = t.to_string();
                 } else if let Ok(v) = serde_json::from_str::<Vec<Sensor>>(&z) {
@@ -711,7 +720,10 @@ impl Helfer {
                     }
                 }
             }
-            drop(halten);
+            // Schließt ein neuerer Lauf diesen ab, gehört die Leitung schon ihm
+            if sperre(&me.0).2 == lauf { *sperre(&me.1) = (None, String::new()); }
+            // Zeit lassen: der Helfer gibt beim Beenden die Lüfter frei
+            for _ in 0..40 { if k.try_wait().ok().flatten().is_some() { break; } std::thread::sleep(std::time::Duration::from_millis(100)); }
             let _ = k.kill();
             let _ = k.wait();
             sag(if letzter.is_empty() || letzter == "ok" { "Sensor-Modul wurde beendet." } else { &letzter });

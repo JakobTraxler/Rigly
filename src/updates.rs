@@ -75,6 +75,8 @@ pub fn skripte() {
     let _ = (treiber_laden(), geraete_laden(), autostart_laden());
     crate::treiber::skripte();
     crate::platten::skripte();
+    crate::sicherheit::skripte();
+    crate::grafiktreiber::skripte();
     ps_schritt("t", &treiber_skript("'a','b'"));
     let a = Auto { name: "A'b".into(), befehl: String::new(), an: true, ort: Ort::Aufgabe { pfad: r"\Foo\".into() }, fehlt: false };
     let _ = (schalten(&a, true), schalten(&a, false));
@@ -171,6 +173,8 @@ fn startwerte() -> Erg<Vec<Startwert>> {
     let Some(n) = n else { return Err("Windows hat auf diesem PC noch keine Startzeiten aufgezeichnet. Nach dem nächsten Neustart sollten sie da sein.".into()) };
     Ok(startwerte_lesen(&entziffern(&std::fs::read(n.path()).map_err(txt)?)))
 }
+/// Namen der Programme, die den letzten Start stark gebremst haben und abschaltbar sind
+pub fn bremsen() -> Vec<String> { let w = startwerte().unwrap_or_default(); autostart_laden().unwrap_or_default().iter().filter(|a| a.an && startwert_von(a, &w).is_some_and(|s| s.cpu > 1.0)).map(|a| a.name.clone()).collect() }
 /// merkt sich das Ergebnis, damit die Tabelle nicht ständig auf die Platte schaut
 fn merken(k: &str, f: impl Fn() -> Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
     static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<std::path::PathBuf>>>> = std::sync::OnceLock::new();
@@ -190,6 +194,7 @@ fn startwert_von(a: &Auto, w: &[Startwert]) -> Option<Startwert> {
 // ------------------------------------------------------------------ Seite
 #[derive(Default)]
 pub struct SeiteUpdates {
+    pub grafik: crate::grafiktreiber::Grafik,
     pub tab: usize,
     pub ansicht: crate::treiber::Ansicht,
     ger_neu: bool,
@@ -210,7 +215,7 @@ impl SeiteUpdates {
     pub fn treiber_suchen(&mut self) { self.trb.start(|_| treiber_laden()); }
     pub fn zeigen(&mut self, ui: &mut Ui, g: &mut Gemeinsam) {
         kopf(ui, "Updates & Treiber", "Neue Versionen für deine Programme und Treiber aus Windows Update.");
-        reiter(ui, &mut self.tab, &[(0, "Programme"), (1, "Treiber-Updates"), (2, "Installierte Treiber")]);
+        reiter(ui, &mut self.tab, &[(0, "Programme"), (1, "Treiber-Updates"), (3, "Grafiktreiber"), (2, "Installierte Treiber")]);
         let laeuft = g.kon.laeuft();
         match self.tab {
             0 => {
@@ -286,7 +291,7 @@ impl SeiteUpdates {
                         });
                     });
                 });
-                leise(ui, "Quelle ist ausschließlich Windows Update. Grafiktreiber von NVIDIA kommen aktueller über die NVIDIA App.");
+                leise(ui, "Quelle ist ausschließlich Windows Update. Neuere Grafiktreiber findest du im Reiter „Grafiktreiber“.");
                 if let Some(f) = &self.trb.fehler { fehler(ui, f); }
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| for (gr_, sy, t, u) in crate::treiber::GRUPPEN {
                     let m: Vec<&Treiber> = v.iter().filter(|x| crate::treiber::gruppe_von_titel(&x.titel) == *gr_).collect();
@@ -303,6 +308,10 @@ impl SeiteUpdates {
                             r.col(|ui| { ui.label(format!("{} MB", zahl(u.mb, 0))); });
                         })));
                 });
+            }
+            3 => {
+                crate::rollen(ui, |ui| self.grafik.zeigen(ui, g));
+                if std::mem::take(&mut self.grafik.treiber_suchen) { self.tab = 1; self.trb.start(|_| treiber_laden()); }
             }
             _ => {
                 self.ger.pruef();

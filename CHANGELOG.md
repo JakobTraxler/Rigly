@@ -1,5 +1,22 @@
 # Versionen
 
+## 0.7.0
+
+**Neu**
+- Gerätegesundheit: Ein Knopf prüft Prozessor, Grafikkarte, Arbeitsspeicher, Laufwerke, Akku und Windows und sagt, was zu tun ist. Dauert etwa 5 Minuten
+- Lüfter: eigener Reiter unter „Mein PC“ mit allen Drehzahlen. Auf dem Huawei MateBook 14 (2024) und auf Lenovo Legion und LOQ, soweit das Modell es zulässt, auch „Volle Drehzahl“ und eine eigene Kurve je Energiemodus. Die Lüfter-Kachel der Übersicht hat den Knopf ebenfalls
+- Datenrettung unter „Festplatten“: findet gelöschte Dateien und solche auf formatierten oder beschädigten Laufwerken (NTFS, FAT32, exFAT, sonst nach Dateityp). Für kaputte Platten lässt sich zuerst ein Abbild anlegen. Das Laufwerk wird nur gelesen
+- Sicherheit: Virensuche, Ausnahmen und Einstellungen des Windows Defender an einem Ort
+- Grafiktreiber: Treiber für NVIDIA-Karten direkt vom Hersteller, auch für ältere wie die GTX 750 Ti. AMD und Intel über Windows Update
+- Optimieren unter „Festplatten“: alte Festplatten defragmentieren, SSDs bekommen stattdessen TRIM
+
+**Verbessert**
+- Steam-Spiele lassen sich ohne Steam-Anmeldung entfernen
+- Die Programmliste in der Übersicht springt nicht mehr ständig. Wie oft sie neu sortiert wird, ist einstellbar
+- CPU-Temperatur: Ohne Sensortreiber steht dort „unbekannt“ statt eines falschen Werts vom Mainboard
+- Der Hinweis, dass der Prozessor gebremst wird, erscheint jetzt auch, wenn er unter Last unter seinen Grundtakt fällt
+- Der Grafikspeicher-Test läuft auch auf Karten mit 2 GB
+
 ## 0.6.0
 
 **Mein PC**

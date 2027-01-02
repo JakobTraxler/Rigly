@@ -5,7 +5,7 @@ use crate::util::*;
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum Teil { #[default] Alle, Cpu, Gpu, Ram, Strom, Platten, Display, Board }
+pub enum Teil { #[default] Alle, Cpu, Gpu, Ram, Strom, Platten, Display, Luefter, Board }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wert { pub teil: Teil, pub gruppe: String, pub name: String, pub einheit: &'static str, pub nk: usize, pub w: f32 }
 #[derive(Clone, Debug)]
@@ -68,7 +68,7 @@ pub fn sammeln(d: &Daten) -> Vec<Wert> {
     let s: Vec<Wert> = d.sensoren.iter().filter_map(sensor).collect();
     let von = |t: Teil, g: &str| s.iter().filter(|x| x.teil == t && x.gruppe == g).cloned().collect::<Vec<_>>();
     let tp = von(Cpu, "Temperaturen");
-    if tp.is_empty() { if let Some(t) = d.cpu_temp { v.push(w(Cpu, "Temperaturen", if d.temp_grob { "Wärmezone (ungefähr)" } else { "Prozessor" }, "°C", 0, t)); } }
+    if tp.is_empty() { if let Some(t) = d.cpu_temp { v.push(w(Cpu, "Temperaturen", "Prozessor", "°C", 0, t)); } }
     v.extend(tp);
     if d.mhz > 0 { v.push(w(Cpu, "Takt", "Durchschnitt aller Kerne", "MHz", 0, d.mhz as f32)); }
     let tk = von(Cpu, "Takt");
@@ -83,6 +83,7 @@ pub fn sammeln(d: &Daten) -> Vec<Wert> {
     for (i, k) in d.kerne.iter().enumerate() { v.push(w(Cpu, "Auslastung", &format!("Faden {}{}", i + 1, match d.kern_schnell.get(i) { Some(true) if d.kern_schnell.contains(&false) => " (schnell)", Some(false) => " (sparsam)", _ => "" }), "%", 0, *k)); }
     if let Some(l) = d.limit { v.push(w(Cpu, "Bremst er?", "Von Windows oder der Firmware begrenzt", "ja", 0, (l < 99.5) as u8 as f32)); v.push(w(Cpu, "Bremst er?", "Erlaubte Leistung", "%", 0, l)); }
     if let Some(n) = naehe(d) { v.push(w(Cpu, "Bremst er?", "An der Temperaturgrenze", "ja", 0, (n <= 2.0) as u8 as f32)); }
+    if d.basis > 0 && d.mhz > 0 { v.push(w(Cpu, "Bremst er?", "Unter Last langsamer als der Grundtakt", "ja", 0, (d.langsam >= 3) as u8 as f32)); }
     v.push(w(Cpu, "System", "Prozesse", "", 0, d.prozesse.len() as f32));
     // ---- Grafik
     for g in &d.gpus {
@@ -131,8 +132,21 @@ pub fn sammeln(d: &Daten) -> Vec<Wert> {
         }
     }
     // ---- Mainboard
+    if let Some(t) = d.zone { v.push(w(Board, "Temperaturen", "Wärmezone von Windows (nicht der Prozessor)", "°C", 0, t)); }
     for (i, x) in d.luefter.iter().enumerate() { v.push(w(Board, "Lüfter", if i == 0 { "Prozessor-Lüfter" } else { "Grafik-Lüfter" }, "U/min", 0, *x)); }
     v.extend(s.iter().filter(|x| x.teil == Board).cloned());
+    v
+}
+/// Warum der Prozessor gerade langsamer läuft, als er könnte. Leer = nichts bremst.
+pub fn bremst(d: &Daten, sparen: bool) -> Vec<String> {
+    let mut v = vec![];
+    let heiss = naehe(d).is_some_and(|n| n <= 2.0) || d.cpu_temp.is_some_and(|t| t >= 99.0);
+    if heiss { v.push("er ist an seiner Temperaturgrenze".to_string()); }
+    if let Some(l) = d.limit.filter(|l| *l < 99.5) { v.push(format!("Windows oder die Firmware erlaubt gerade nur {l:.0} % der Leistung")); }
+    if d.langsam >= 3 {
+        let g = |m: u32| zahl(m as f64 / 1000.0, 1);
+        v.push(format!("er läuft unter Last nur mit {} GHz, sein Grundtakt ist {} GHz{}", g(d.mhz), g(d.basis), if heiss { "" } else if d.cpu_temp.is_none() { ". Den Grund sieht man erst mit dem Sensortreiber: meist Hitze oder eine Stromgrenze" } else if sparen { ". Gerade ist „Energie sparen“ an" } else { ". Heiß ist er nicht, also begrenzt ihn vermutlich das Mainboard oder das Netzteil" }));
+    }
     v
 }
 /// Abstand des heißesten Kerns zur Temperaturgrenze in °C

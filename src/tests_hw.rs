@@ -110,7 +110,7 @@ fn ram_pruefen(b: &mut [u64], f: &Fortschritt, runden: usize, kaputt: Option<usi
     }
     fehler.into_inner()
 }
-fn ram_test(gb: f32, runden: usize, f: &Fortschritt) -> Erg<(u64, f32)> {
+pub fn ram_test(gb: f32, runden: usize, f: &Fortschritt) -> Erg<(u64, f32)> {
     f.sag("Speicher wird belegt …");
     let n = (gb as f64 * (1u64 << 30) as f64 / 8.0) as usize;
     let mut v: Vec<u64> = vec![];
@@ -143,13 +143,14 @@ pub fn rechnen() -> u64 {
 /// Was belastet wird und wann Schluss ist
 #[derive(Clone)]
 pub struct Plan { cpu: bool, gpu: Option<(usize, String)>, minuten: u32, limit: f32, limit_gpu: f32 }
+impl Plan { pub fn neu(cpu: bool, gpu: Option<(usize, String)>, minuten: u32, (limit, limit_gpu): (f32, f32)) -> Self { Self { cpu, gpu, minuten, limit, limit_gpu } } }
 /// Warum die Grafikkarte gerade nicht belastet werden darf
 pub fn gpu_halt(d: &crate::live::Daten, i: usize, limit: f32) -> Option<String> {
     let Some(g) = d.gpus.get(i) else { return Some("Die Grafikkarte ist nicht mehr da".into()) };
     if d.akku.as_ref().is_some_and(|a| !a.netz) { return Some("Das Netzteil ist nicht angesteckt".into()); }
     match g.temp { None => Some("Die Karte liefert keine Temperatur".into()), Some(t) if t >= limit => Some(format!("Temperaturgrenze der Grafikkarte von {limit:.0} °C erreicht")), _ => None }
 }
-fn stress(live: Live, p: Plan, f: &Fortschritt) -> Erg<LastErg> {
+pub fn stress(live: Live, p: Plan, f: &Fortschritt) -> Erg<LastErg> {
     use windows::Win32::System::Threading::*;
     if let Some((i, _)) = &p.gpu { if let Some(h) = gpu_halt(&sperre(&live.d), *i, p.limit_gpu) { return Err(format!("{h}. Der Grafiktest startet deshalb nicht.")); } }
     let l = Arc::new(Last::default());
@@ -173,12 +174,11 @@ fn stress(live: Live, p: Plan, f: &Fortschritt) -> Erg<LastErg> {
         std::thread::sleep(Duration::from_millis(500));
         if f.ab() { e.grund = "von dir beendet".into(); break; }
         let s = start.elapsed().as_secs();
-        let d = { let d = sperre(&live.d); (d.cpu_temp, d.mhz, d.temp_grob, d.takt, d.gpus.get(p.gpu.as_ref().map(|g| g.0).unwrap_or(0)).cloned(), p.gpu.as_ref().and_then(|g| gpu_halt(&d, g.0, p.limit_gpu)), d.bilanz) };
+        let d = { let d = sperre(&live.d); (d.cpu_temp, d.mhz, d.cpu_temp.is_none(), d.takt, d.gpus.get(p.gpu.as_ref().map(|g| g.0).unwrap_or(0)).cloned(), p.gpu.as_ref().and_then(|g| gpu_halt(&d, g.0, p.limit_gpu)), d.bilanz) };
         let (t, m) = (d.0, d.1);
         if d.3 != takt {
             takt = d.3;
             if let Some(t) = t { e.max = Some(e.max.unwrap_or(0.0).max(t)); heiss = if t >= p.limit { heiss + 1 } else { 0 }; }
-            e.grob = d.2;
             if s > 5 && m > 0 { e.takt_min = e.takt_min.min(m); }
             if s < 5 { e.takt_start = e.takt_start.max(m); }
             if d.6.netz && d.6.entladen > 1.0 { e.akku_hilft = e.akku_hilft.max(d.6.entladen); }
@@ -213,7 +213,7 @@ fn stress(live: Live, p: Plan, f: &Fortschritt) -> Erg<LastErg> {
     Ok(e)
 }
 /// So viel Grafikspeicher lässt sich prüfen, ohne dem laufenden Bild etwas wegzunehmen
-fn vram_frei(g: &crate::live::Gpu) -> Option<f32> { g.vram.map(|(b, n)| (n.saturating_sub(b) as f32 / (1u64 << 30) as f32 - 0.7).max(0.0)) }
+fn vram_frei(g: &crate::live::Gpu) -> Option<f32> { g.vram.map(|(b, n)| { let gb = |x: u64| x as f32 / (1u64 << 30) as f32; (gb(n.saturating_sub(b)) - (gb(n) * 0.1).clamp(0.15, 0.7)).max(0.0) }) }
 
 // ------------------------------------------------------------------ Latenz
 #[derive(Clone, Default, Debug)]
@@ -525,7 +525,8 @@ impl SeiteTests {
                 }
                 Art::GpuSpeicher => {
                     if let Some(h) = gpu_halt(&d, gi, lim_g) { return Err(format!("{h}. Der Grafiktest startet deshalb nicht.")); }
-                    let p = d.gpus.get(gi).and_then(vram_frei).filter(|p| *p >= 0.5).ok_or("Für diese Karte kennt Rigly den freien Grafikspeicher nicht oder es ist zu wenig frei. Der Test geht nur mit NVIDIA-Karten am Netzteil.")?;
+                    let p = d.gpus.get(gi).and_then(vram_frei).ok_or("Diese Karte meldet ihren Grafikspeicher nicht. Der Test geht nur mit NVIDIA-Karten und deren Treiber.")?;
+                    if p < 0.25 { return Err(format!("Vom Grafikspeicher ist zu wenig frei ({}). Bitte Browser und andere Programme schließen und noch einmal versuchen.", gib((p as f64 * (1u64 << 30) as f64) as u64))); }
                     let (n, b) = crate::gpu::speicher(&z2, (p as f64 * 0.9 * (1u64 << 30) as f64) as u64, 16, f, || gpu_halt(&sperre(&live.d), gi, lim_g), false)?;
                     Ok(if n == 0 { TestErg { kurz: format!("Kein Fehler in {}", gib(b)), details: vec![("Geprüft".into(), gib(b)), ("Hinweis".into(), "Was andere Programme gerade belegen, kann der Test nicht prüfen.".into())], ..Default::default() } } else { TestErg { stufe: 2, kurz: format!("{n} falsche Speicherstellen!"), details: vec![("Was tun".into(), "Übertaktung zurücknehmen und erneut testen. Bleiben die Fehler, ist der Grafikspeicher defekt.".into())], ..Default::default() } })
                 }
@@ -825,13 +826,13 @@ mod tests {
         let d = |t, netz| Daten { gpus: vec![Gpu { temp: t, ..Default::default() }], akku: Some(Akku { netz, ..Default::default() }), ..Default::default() };
         assert!(gpu_halt(&d(Some(60.0), true), 0, 87.0).is_none());
         for (x, i) in [(d(None, true), 0), (d(Some(60.0), false), 0), (d(Some(87.0), true), 0), (d(Some(60.0), true), 1)] { assert!(gpu_halt(&x, i, 87.0).is_some()); }
-        let live = Live { d: Arc::new(Mutex::new(d(None, true))), sensor_neu: Default::default(), werte_neu: Default::default() };
+        let live = Live { d: Arc::new(Mutex::new(d(None, true))), sensor_neu: Default::default(), werte_neu: Default::default(), helfer: Default::default() };
         assert!(stress(live, Plan { cpu: false, gpu: Some((0, "x".into())), minuten: 1, limit: 90.0, limit_gpu: 87.0 }, &Fortschritt::neu()).is_err());
         assert_eq!(vram_frei(&Gpu { vram: Some((2 << 30, 8 << 30)), ..Default::default() }).unwrap(), 5.3);
     }
     #[test]
     fn stress_bricht_bei_hitze_ab() {
-        let live = Live { d: Default::default(), sensor_neu: Default::default(), werte_neu: Default::default() };
+        let live = Live { d: Default::default(), sensor_neu: Default::default(), werte_neu: Default::default(), helfer: Default::default() };
         let l2 = live.clone();
         std::thread::spawn(move || for i in 0..40 { { let mut d = sperre(&l2.d); d.takt = i; d.cpu_temp = Some(60.0 + i as f32 * 5.0); } std::thread::sleep(Duration::from_millis(200)); });
         let e = stress(live, Plan { cpu: true, gpu: None, minuten: 1, limit: 90.0, limit_gpu: 87.0 }, &Fortschritt::neu()).unwrap();

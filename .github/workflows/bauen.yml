@@ -1,7 +1,7 @@
 name: Bauen, testen, veröffentlichen
 on:
   push:
-    branches: [main]
+    branches: [main, 'v0*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -39,6 +39,15 @@ jobs:
         run: |
           & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /out:sensor\RiglySensoren.exe /r:sensor\lib\LibreHardwareMonitorLib.dll /r:System.Management.dll sensor\RiglySensoren.cs
           if ($LASTEXITCODE) { throw 'csc' }
+          Copy-Item sensor\lib\* $env:RUNNER_TEMP; Copy-Item sensor\RiglySensoren.exe $env:RUNNER_TEMP
+          & $env:RUNNER_TEMP\RiglySensoren.exe --pruefen
+          if ($LASTEXITCODE) { throw 'Lüfterregelung' }
+          # Wächter: stirbt der Regler, muss er es merken und sich danach beenden
+          $m = "$env:RUNNER_TEMP\merk.txt"; Set-Content $m an
+          $k = Start-Process ping.exe '-n','90','127.0.0.1' -PassThru -WindowStyle Hidden
+          $w = Start-Process "$env:RUNNER_TEMP\RiglySensoren.exe" '--wache',$k.Id,$m -PassThru -WindowStyle Hidden
+          Start-Sleep 5; if ($w.HasExited) { throw 'Wächter endet zu früh' }
+          $k.Kill(); if (-not $w.WaitForExit(20000) -or (Test-Path $m)) { throw 'Wächter reagiert nicht' }
           New-Item -ItemType Directory -Force dist\Sensoren | Out-Null
           Copy-Item target\release\Rigly.exe dist\
           Copy-Item sensor\RiglySensoren.exe, sensor\RiglySensoren.exe.config, sensor\lib\* dist\Sensoren\
