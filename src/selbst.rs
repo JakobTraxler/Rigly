@@ -103,7 +103,10 @@ mod tests {
     #[ignore]
     fn echtes_windows_update() {
         let f = Fortschritt::neu();
-        match holen_ab("0.0.1", &f).unwrap() {
+        // GitHub bremst die gemeinsam genutzten Testrechner manchmal kurz aus
+        let mut r = holen_ab("0.0.1", &f);
+        for _ in 0..8 { if r.is_ok() { break; } std::thread::sleep(std::time::Duration::from_secs(20)); r = holen_ab("0.0.1", &f); }
+        match r.unwrap() {
             Ergebnis::Bereit(n, p) => { println!("OK     Update: {} · {} Bytes", n.version, std::fs::metadata(&p).unwrap().len()); assert_eq!(std::fs::metadata(&p).unwrap().len(), n.groesse); assert_eq!(sha256(&p).unwrap(), n.sha); }
             Ergebnis::Aktuell => panic!("nichts gefunden"),
         }

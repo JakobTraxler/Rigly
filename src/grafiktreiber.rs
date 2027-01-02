@@ -37,8 +37,8 @@ pub fn karten() -> Erg<Vec<Karte>> { ps_json("@(Get-CimInstance Win32_VideoContr
 pub fn suchen(name: &str) -> Erg<Angebot> {
     let k = match kennung(name) { Some(k) => k, None => {
         // Neuere Karten stehen nur in NVIDIAs eigener Liste
-        let n = name.replace("NVIDIA ", "").replace(" Laptop GPU", "");
-        powershell_bis(&format!("$x=[xml](Invoke-WebRequest -UseBasicParsing -TimeoutSec 25 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3').Content;$m=@($x.LookupValueSearch.LookupValues.LookupValue|?{{$_.Name -eq {}}});if($m.Count){{\"$($m[{}].Value)\"}}", ps_text(&n), if name.contains("Laptop") { -1 } else { 0 }), || false)?.filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).ok_or(format!("NVIDIA kennt „{name}“ nicht. Bitte das Modell unten auswählen."))?
+        let n = name.replace("NVIDIA ", "");
+        powershell_bis(&format!("$x=[xml](Invoke-WebRequest -UseBasicParsing -TimeoutSec 25 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3').Content;$m=@($x.LookupValueSearch.LookupValues.LookupValue|?{{($_.Name -replace '^NVIDIA ','') -eq {}}});if($m.Count){{\"$($m[0].Value)\"}}", ps_text(&n)), || false)?.filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).ok_or(format!("NVIDIA kennt „{name}“ nicht. Bitte das Modell unten auswählen."))?
     } };
     let b = crate::reg::auf(crate::reg::Wurzel::Hklm, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").map(|k| crate::reg::text(&k, "CurrentBuild")).and_then(|b| b.parse::<u32>().ok()).unwrap_or(0);
     let t = powershell_bis(&format!("$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol=3072;(Invoke-WebRequest -UseBasicParsing -TimeoutSec 25 'https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&pfid={k}&osID={}&dch=1').Content", if b >= 22000 { 135 } else { 57 }), || false).map_err(|e| format!("NVIDIA antwortet nicht: {}", e.trim_start_matches("Fehler: ")))?.unwrap_or_default();
@@ -70,7 +70,7 @@ impl Grafik {
             });
             if f == 1 {
                 let name = if k.ohne() || !self.modell.is_empty() { self.modell.clone() } else { k.name.clone() };
-                if k.ohne() || self.an.fehler.is_some() { ui.horizontal(|ui| { ui.label("Modell"); ComboBox::from_id_salt(("nv", &k.id)).selected_text(if self.modell.is_empty() { "bitte wählen" } else { &self.modell }).width(260.0).height(360.0).show_ui(ui, |ui| for (a, t) in [("d", "Stand-PC"), ("n", "Laptop")] { leise(ui, t); for n in liste().get(a).into_iter().flatten().map(|x| x.0).rev() { let w = if a == "n" { format!("{n} Laptop GPU") } else { n.clone() }; ui.selectable_value(&mut self.modell, w, n); } }); leise(ui, "Steht auf der Karte oder der Verpackung"); }); }
+                if k.ohne() || self.an.fehler.is_some() { ui.horizontal(|ui| { ui.label("Modell"); ComboBox::from_id_salt(("nv", &k.id)).selected_text(if self.modell.is_empty() { "bitte wählen" } else { &self.modell }).width(260.0).height(360.0).show_ui(ui, |ui| for (a, t) in [("d", "Stand-PC"), ("n", "Laptop")] { leise(ui, t); for n in liste().get(a).into_iter().flatten().map(|x| x.0).rev() { let w = if a == "n" && !n.contains("Laptop") { format!("{n} Laptop GPU") } else { n.clone() }; ui.selectable_value(&mut self.modell, w, n); } }); leise(ui, "Steht auf der Karte oder der Verpackung"); }); }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.an.laeuft() && !name.is_empty(), Button::new("Bei NVIDIA nachsehen")).clicked() { let n = name.clone(); self.an.da = None; self.an.start(move |_| suchen(&n)); }
                     if self.an.laeuft() { ui.spinner(); }
@@ -116,6 +116,7 @@ mod tests {
         assert_eq!(kennung("NVIDIA GeForce GTX 750 Ti").as_deref(), Some("727"));
         assert_ne!(kennung("NVIDIA GeForce GTX 1060"), kennung("NVIDIA GeForce GTX 1060 Laptop GPU"));
         assert!(kennung("NVIDIA GeForce RTX 4060 Laptop GPU").is_some());
+        assert_eq!((kennung("NVIDIA GeForce RTX 5060 Laptop GPU").as_deref(), kennung("NVIDIA GeForce RTX 5060").as_deref()), (Some("1079"), Some("1078")));
         assert_eq!(kennung("Irgendwas"), None);
         assert_eq!(Karte { version: Some("32.0.15.8278".into()), ..Default::default() }.nv_version().as_deref(), Some("582.78"));
     }
